@@ -102,22 +102,27 @@ function viaLocal(req: FindRequest): Moment[] {
       const end = ps[j].end;
       const len = end - start;
       if (len < req.minLen || len > req.maxLen + 0.5) continue;
+      // Skip the video's own intro (greetings, "so today…") unless the whole video is short.
+      if (start < 12 && video.duration > 120) continue;
       const text = ps.slice(i, j + 1).map((p) => p.text).join(" ");
       const t = terms(text);
       const hits = query.size ? t.filter((w) => query.has(w)).length : 0;
       const relevance = query.size ? Math.min(1, hits / (3 + len / 15)) : 0.5;
       const opening = ps[i].text.split(" ").slice(0, 12).join(" ");
+      const greeting = /^(hi|hey|hello|dude|welcome|so today|in this video|what's up|okay so|alright)\b/i.test(opening) ? 1 : 0;
       const hook = (HOOKS.test(opening) ? 0.6 : 0) + (/\?/.test(opening) || /^(how|why|what)\b/i.test(opening) ? 0.2 : 0) + (/\d/.test(opening) ? 0.2 : 0);
       const wps = t.length ? text.split(" ").length / len : 0;
       const pace = wps >= 2 && wps <= 4 ? 1 : 0.5;
       const ending = ps[j].gap >= 0.6 ? 1 : 0.6;
-      const score = 0.45 * relevance + 0.3 * Math.min(1, hook) + 0.15 * pace + 0.1 * ending;
+      const score = 0.45 * relevance + 0.3 * Math.min(1, hook) + 0.15 * pace + 0.1 * ending - 0.25 * greeting;
       const why = [
         hits ? `${hits} mention${hits === 1 ? "" : "s"} of your topic` : null,
         hook >= 0.6 ? "opens with a hook" : null,
         ending === 1 ? "ends on a clean pause" : null,
       ].filter(Boolean);
-      cands.push({ sourceId: video.id, start, end, title: titleFrom(opening), hook: null, reason: why.join(", ") || "self-contained stretch", score });
+      // Title: the first phrase with real substance (a short "Not really." opener says nothing).
+      const titleSrc = ps.slice(i, j + 1).map((p) => p.text).find((t) => t.split(" ").length >= 5) ?? opening;
+      cands.push({ sourceId: video.id, start, end, title: titleFrom(titleSrc.split(" ").slice(0, 12).join(" ")), hook: null, reason: why.join(", ") || "self-contained stretch", score });
     }
   }
   return pickNonOverlapping(cands, req.count);
