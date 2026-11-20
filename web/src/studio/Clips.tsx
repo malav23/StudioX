@@ -4,14 +4,21 @@ import { Icon } from "../components/Icon";
 import { toast, useStore } from "../store";
 import { bump, Eyebrow, fmt, setPage } from "./App";
 
-interface Style {
+interface Look {
   id: string;
   name: string;
-  look: string;
-  tags: string[];
+  forWhat: string;
+  pacing: string;
+  captions: string | null;
+}
+interface Pacing {
+  id: string;
+  name: string;
+  detail: string;
 }
 interface Options {
-  styles: Style[];
+  looks: Look[];
+  pacing: Pacing[];
   lengths: { id: string; label: string }[];
   finder: "api" | "claude" | "local";
 }
@@ -49,7 +56,7 @@ interface Clip {
 interface Run {
   id: string;
   createdAt: string;
-  request: { mode: "link" | "topic"; url?: string; topic?: string; objective?: string; count: number; length: string; style: string; captionStyle?: string | null };
+  request: { mode: "link" | "topic"; url?: string; topic?: string; objective?: string; count: number; length: string; look?: string; pacing?: string; captions?: string; style?: string; captionStyle?: string | null };
   status: "running" | "done" | "error";
   stage: string;
   progress: number;
@@ -76,8 +83,10 @@ export function ClipsPage() {
   const [objective, setObjective] = useState("");
   const [count, setCount] = useState(3);
   const [length, setLength] = useState("medium");
-  const [style, setStyle] = useState("punchy");
-  const [captionStyle, setCaptionStyle] = useState<string>("");
+  const [lookId, setLookId] = useState("punchy");
+  const [pacing, setPacing] = useState<string | null>(null);
+  const [captions, setCaptions] = useState<string | null>(null);
+  const [customize, setCustomize] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -91,12 +100,33 @@ export function ClipsPage() {
     mod.get<Run[]>("clips", "/runs").then(setRuns).catch(() => {});
   }, [tick]);
 
+  const look = opts?.looks.find((l) => l.id === lookId);
+  // What will actually be used: the look, unless customized.
+  const usePacing = pacing ?? look?.pacing ?? "natural";
+  const useCaptions = captions ?? look?.captions ?? "none";
+  const custom = (pacing !== null && pacing !== look?.pacing) || (captions !== null && captions !== (look?.captions ?? "none"));
+  const stillOf = (name: string | null) => capStyles.find((c) => c.name === name)?.still ?? null;
+  const labelOf = (name: string | null) => (!name || name === "none" ? "No captions" : (capStyles.find((c) => c.name === name)?.label ?? name));
+  const pacingName = opts?.pacing.find((p) => p.id === usePacing)?.name ?? usePacing;
+
+  // Bring the chosen caption style into view in the strip when Customize opens or the look changes.
+  useEffect(() => {
+    if (!customize) return;
+    requestAnimationFrame(() => document.querySelector(".sx-capopt.on")?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" }));
+  }, [customize, lookId]);
+
+  const pickLook = (id: string) => {
+    setLookId(id);
+    setPacing(null);
+    setCaptions(null);
+  };
+
   const ready = mode === "link" ? /^https?:\/\/\S+$/.test(url.trim()) : !!topic.trim();
   const go = async () => {
     if (!ready) return;
     setBusy(true);
     try {
-      await mod.post("clips", "/runs", { mode, url: url.trim(), topic: topic.trim(), objective: objective.trim(), count, length, style, captionStyle: captionStyle || null });
+      await mod.post("clips", "/runs", { mode, url: url.trim(), topic: topic.trim(), objective: objective.trim(), count, length, look: lookId, pacing: usePacing, captions: useCaptions });
       setUrl("");
       bump();
       document.getElementById("runs")?.scrollIntoView({ behavior: "smooth" });
@@ -106,34 +136,41 @@ export function ClipsPage() {
       setBusy(false);
     }
   };
+  const lengthLabel = opts?.lengths.find((l) => l.id === length)?.label ?? "";
 
   return (
     <>
-      <section className="sx-hero">
+      <section className="sx-hero compact">
         <Eyebrow>CLIPPING</Eyebrow>
         <h1 className="sx-h1">
           Long videos in.
           <br />
           Short clips out.
         </h1>
-        <p className="sx-lede">Paste a video, or name a topic and let it search YouTube. Every clip comes back cut, reframed to vertical and edited in the style you pick.</p>
+        <p className="sx-lede">Three steps: where the clips come from, how they look, how many you want.</p>
+      </section>
 
-        <div className="sx-switch" role="tablist" aria-label="Source">
-          <button role="tab" aria-selected={mode === "link"} className={mode === "link" ? "on" : ""} onClick={() => setMode("link")}>
-            <Icon name="film" size={14} /> From a link
-          </button>
-          <button role="tab" aria-selected={mode === "topic"} className={mode === "topic" ? "on" : ""} onClick={() => setMode("topic")}>
-            <Icon name="search" size={14} /> From a topic
-          </button>
-        </div>
-
-        <form
-          className="sx-console"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void go();
-          }}
-        >
+      <form
+        className="sx-steps"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void go();
+        }}
+      >
+        {/* 01 SOURCE */}
+        <section className="sx-step">
+          <header className="sx-step-head">
+            <span className="sx-step-n mono">01</span>
+            <h2>Source</h2>
+            <div className="sx-switch inline" role="tablist" aria-label="Source">
+              <button type="button" role="tab" aria-selected={mode === "link"} className={mode === "link" ? "on" : ""} onClick={() => setMode("link")}>
+                <Icon name="film" size={14} /> A video link
+              </button>
+              <button type="button" role="tab" aria-selected={mode === "topic"} className={mode === "topic" ? "on" : ""} onClick={() => setMode("topic")}>
+                <Icon name="search" size={14} /> A topic to search
+              </button>
+            </div>
+          </header>
           {mode === "link" ? (
             <label className="sx-field big">
               <span className="sx-label mono">VIDEO LINK</span>
@@ -143,18 +180,96 @@ export function ClipsPage() {
             <div className="sx-row2">
               <label className="sx-field big">
                 <span className="sx-label mono">TOPIC</span>
-                <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. salary negotiation" autoFocus />
+                <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="salary negotiation" autoFocus />
               </label>
               <label className="sx-field big">
                 <span className="sx-label mono">OBJECTIVE</span>
-                <input value={objective} onChange={(e) => setObjective(e.target.value)} placeholder="e.g. tactics freshers can use in an interview" />
+                <input value={objective} onChange={(e) => setObjective(e.target.value)} placeholder="tactics freshers can use in an interview" />
               </label>
             </div>
           )}
+          {mode === "topic" && <p className="sx-hint">We search YouTube, read the top results' transcripts and pick the best moments across them. Only the clipped seconds are downloaded.</p>}
+        </section>
 
+        {/* 02 LOOK */}
+        <section className="sx-step">
+          <header className="sx-step-head">
+            <span className="sx-step-n mono">02</span>
+            <h2>Look</h2>
+            <span className="sx-step-note">How each clip is cut and captioned</span>
+          </header>
+          <div className="sx-looks" role="radiogroup" aria-label="Look">
+            {opts?.looks.map((l) => {
+              const still = stillOf(l.captions);
+              const on = lookId === l.id;
+              return (
+                <button type="button" key={l.id} role="radio" aria-checked={on} className={`sx-look ${on ? "on" : ""}`} onClick={() => pickLook(l.id)}>
+                  <span className="sx-look-frame">
+                    {still ? <img src={still} alt="" loading="lazy" /> : <span className="sx-look-none mono">NO CAPTIONS</span>}
+                    {on && (
+                      <span className="sx-look-check" aria-hidden>
+                        <Icon name="check" size={13} />
+                      </span>
+                    )}
+                  </span>
+                  <span className="sx-look-name">{l.name}</span>
+                  <span className="sx-look-for">{l.forWhat}</span>
+                  <span className="sx-look-meta mono">
+                    {opts.pacing.find((p) => p.id === l.pacing)?.name.toUpperCase()} CUTS{l.captions ? ` · ${labelOf(l.captions).toUpperCase()}` : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button type="button" className={`sx-disclose ${customize ? "open" : ""}`} onClick={() => setCustomize((c) => !c)} aria-expanded={customize}>
+            <Icon name="sliders" size={14} />
+            Customize pacing and captions
+            {custom && <span className="sx-tag mono">CUSTOM</span>}
+            <Icon name="nextTri" size={10} />
+          </button>
+
+          {customize && opts && (
+            <div className="sx-custom">
+              <div>
+                <span className="sx-label mono">PACING</span>
+                <div className="sx-pace" role="radiogroup" aria-label="Pacing">
+                  {opts.pacing.map((p) => (
+                    <button type="button" key={p.id} role="radio" aria-checked={usePacing === p.id} className={usePacing === p.id ? "on" : ""} onClick={() => setPacing(p.id)}>
+                      <b>{p.name}</b>
+                      <span>{p.detail}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <span className="sx-label mono">CAPTIONS</span>
+                <div className="sx-capstrip" role="radiogroup" aria-label="Captions">
+                  <button type="button" role="radio" aria-checked={useCaptions === "none"} className={`sx-capopt ${useCaptions === "none" ? "on" : ""}`} onClick={() => setCaptions("none")}>
+                    <span className="sx-capopt-img none mono">NONE</span>
+                    <span>None</span>
+                  </button>
+                  {capStyles.map((c) => (
+                    <button type="button" key={c.name} role="radio" aria-checked={useCaptions === c.name} className={`sx-capopt ${useCaptions === c.name ? "on" : ""}`} onClick={() => setCaptions(c.name)}>
+                      <span className="sx-capopt-img">{c.still ? <img src={c.still} alt="" loading="lazy" /> : null}</span>
+                      <span>{c.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 03 OUTPUT */}
+        <section className="sx-step">
+          <header className="sx-step-head">
+            <span className="sx-step-n mono">03</span>
+            <h2>Output</h2>
+          </header>
           <div className="sx-controls">
             <div className="sx-ctl">
-              <span className="sx-label mono">CLIPS</span>
+              <span className="sx-label mono">HOW MANY</span>
               <div className="sx-stepper">
                 <button type="button" onClick={() => setCount((c) => Math.max(1, c - 1))} aria-label="Fewer clips">
                   −
@@ -166,7 +281,7 @@ export function ClipsPage() {
               </div>
             </div>
             <div className="sx-ctl">
-              <span className="sx-label mono">LENGTH</span>
+              <span className="sx-label mono">LENGTH EACH</span>
               <div className="sx-pills">
                 {opts?.lengths.map((l) => (
                   <button type="button" key={l.id} className={length === l.id ? "on" : ""} onClick={() => setLength(l.id)}>
@@ -175,51 +290,26 @@ export function ClipsPage() {
                 ))}
               </div>
             </div>
-            <div className="sx-ctl grow">
-              <span className="sx-label mono">CAPTIONS</span>
-              <select value={captionStyle} onChange={(e) => setCaptionStyle(e.target.value)} aria-label="Caption style">
-                <option value="">From the edit style</option>
-                {capStyles.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    subtle · {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
-
-          <div className="sx-label mono sx-styles-label">EDIT STYLE</div>
-          <div className="sx-cards" role="radiogroup" aria-label="Edit style">
-            {opts?.styles.map((s, i) => (
-              <button type="button" key={s.id} role="radio" aria-checked={style === s.id} className={`sx-card ${style === s.id ? "on" : ""}`} onClick={() => setStyle(s.id)}>
-                <span className="sx-card-top">
-                  <span className="sx-tag mono">STYLE</span>
-                  <span className="mono sx-ref">EDT-{String(i + 1).padStart(2, "0")}</span>
-                  <span className="sx-card-name">{s.name}</span>
-                </span>
-                <span className="sx-card-look">{s.look}</span>
-                <span className="sx-card-tags mono">{s.tags.join(" · ")}</span>
-              </button>
-            ))}
-          </div>
-
           <div className="sx-submit">
-            <span className="mono sx-dim">{opts ? FINDER_NOTE[opts.finder] : ""}</span>
+            <p className="sx-summary">
+              <b>
+                {count} clip{count === 1 ? "" : "s"}
+              </b>{" "}
+              of {lengthLabel}, vertical · <b>{custom ? "Custom" : look?.name}</b>: {pacingName.toLowerCase()} cuts, {labelOf(useCaptions).toLowerCase()} captions
+              <span className="mono sx-dim">{opts ? FINDER_NOTE[opts.finder] : ""}</span>
+            </p>
             <button className="sx-btn primary" disabled={!ready || busy}>
-              {mode === "link" ? `Make ${count} clip${count === 1 ? "" : "s"}` : `Find ${count} clip${count === 1 ? "" : "s"}`}
+              {mode === "link" ? "Make clips" : "Find and make clips"}
               <Icon name="nextTri" size={11} />
             </button>
           </div>
-        </form>
-      </section>
+        </section>
+      </form>
 
       <section className="sx-section" id="runs">
         <Eyebrow>YOUR CLIPS</Eyebrow>
-        {!runs.length ? (
-          <p className="sx-empty">Nothing yet. Your first clips will appear here as they're made, one by one.</p>
-        ) : (
-          runs.map((r) => <RunReel key={r.id} run={r} />)
-        )}
+        {!runs.length ? <p className="sx-empty">Nothing yet. Your clips appear here one by one as they're made.</p> : runs.map((r) => <RunReel key={r.id} run={r} />)}
       </section>
     </>
   );
@@ -243,8 +333,8 @@ function RunReel({ run }: { run: Run }) {
         <span className="mono sx-ref">{run.id.toUpperCase().replace("RUN", "RUN-")}</span>
         <span className="sx-reel-title">{title}</span>
         <span className="mono sx-dim">
-          {run.request.count} × {run.request.length} · {run.request.style}
-          {run.request.captionStyle ? ` · ${run.request.captionStyle}` : ""}
+          {run.request.count} × {run.request.length} · {run.request.look ?? run.request.style}
+          {run.request.captions && run.request.captions !== "none" ? ` · ${run.request.captions}` : ""}
         </span>
         {run.status !== "running" && (
           <button className="sx-icon" onClick={remove} title="Delete these clips" aria-label="Delete these clips">

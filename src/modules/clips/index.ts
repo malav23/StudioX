@@ -1,5 +1,5 @@
 // Clipping: long videos → finished short clips.
-//   From a link:  one video → the best N moments → clips in an edit style.
+//   From a link:  one video → the best N moments → clips in a look (pacing + captions).
 //   From a topic: topic + objective → YouTube search → the best moments across the top results → clips.
 // Each clip is a real Studiox project (trimmed, reframed, styled by the editor engine), rendered to MP4,
 // optionally finished with subtle captions.
@@ -16,7 +16,8 @@ import { timelineDuration, timelineWords, uid } from "../../core/shared/timeline
 import { captionFile } from "../captions/index.js";
 import { ModuleError, type ModuleContext, type StudioModule } from "../types.js";
 import { activeFinder, findMoments, type FinderId } from "./find.js";
-import { EDIT_STYLES } from "./styles.js";
+import { editOps, LOOKS, PACING, type PacingId } from "./styles.js";
+import { listStyles } from "../captions/index.js";
 import { downloadSection, fetchCaptions, searchYouTube, videoInfo, type SourceVideo, type TWord } from "./youtube.js";
 
 export const LENGTHS = {
@@ -33,10 +34,13 @@ export interface ClipRequest {
   objective?: string;
   count: number;
   length: LengthId;
-  style: string;
+  /** A look from LOOKS: pacing + caption style + grade. */
+  look: string;
+  /** Override the look's pacing. */
+  pacing?: PacingId;
+  /** Override the look's captions: a subtle style name, or "none". */
+  captions?: string;
   aspect?: "9:16" | "1:1" | "16:9";
-  /** subtle caption style for a finishing pass (replaces the style's own captions). */
-  captionStyle?: string | null;
 }
 
 export interface Clip {
@@ -115,10 +119,19 @@ async function update(ctx: ModuleContext, id: string, f: (r: ClipRun) => void): 
 export async function startRun(ctx: ModuleContext, req: ClipRequest): Promise<{ run: ClipRun; done: Promise<ClipRun> }> {
   const count = Math.max(1, Math.min(10, Math.round(req.count || 3)));
   const length = LENGTHS[req.length] ? req.length : "medium";
-  const style = EDIT_STYLES.find((s) => s.id === req.style) ?? EDIT_STYLES[0];
+  const look = LOOKS.find((l) => l.id === req.look) ?? LOOKS[0];
+  if (req.captions && req.captions !== "none" && !(await listStyles()).some((s) => s.name === req.captions)) throw new ModuleError(`unknown caption style "${req.captions}"`);
   if (req.mode === "link" && !/^https?:\/\//i.test(req.url ?? "")) throw new ModuleError("Paste a video link (YouTube or any site yt-dlp supports)");
   if (req.mode === "topic" && !req.topic?.trim()) throw new ModuleError("Add a topic to search for");
-  const request: ClipRequest = { ...req, count, length, style: style.id, aspect: req.aspect ?? "9:16" };
+  const request: ClipRequest = {
+    ...req,
+    count,
+    length,
+    look: look.id,
+    pacing: PACING.some((p) => p.id === req.pacing) ? req.pacing : look.pacing,
+    captions: req.captions || look.captions || "none",
+    aspect: req.aspect ?? "9:16",
+  };
 
   const run: ClipRun = { id: uid("run"), createdAt: new Date().toISOString(), request, status: "running", stage: "Starting", progress: 0.01, sources: [], clips: [] };
   active.add(run.id);
@@ -184,7 +197,8 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
   });
 
   // 4. Make each clip
-  const style = EDIT_STYLES.find((s) => s.id === req.style)!;
+  const look = LOOKS.find((l) => l.id === req.look)!;
+  const captionStyle = req.captions && req.captions !== "none" ? req.captions : null;
   const share = 0.66 / clips.length;
   for (const [n, c] of clips.entries()) {
     const base = 0.32 + n * share;
@@ -205,25 +219,24 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
       const [asset] = await importMedia(store, [file], { role: "main", origin: "agent" });
       await analyzeMedia(store, asset.id, { steps: ["waveform", "silences", "transcript"] });
 
-      await setClip({}, `editing (${style.name})`, 0.55);
+      await setClip({}, `editing (${req.pacing} pacing)`, 0.55);
       const project = await store.load();
       const dur = (await probe(file)).duration;
       const clipId = project.clips[0].id;
-      const useSubtle = !!req.captionStyle;
-      const ops = style.ops({ hook: c.hook, aspect: req.aspect ?? "9:16" }).map((o) => (useSubtle && o.op === "set_captions" ? { ...o, enabled: false } : o));
-      await store.edit([{ op: "trim_clip", id: clipId, in: Math.min(pad, c.start - a), out: Math.min(dur, c.end - a) }, ...ops], "agent", `Style: ${style.name}`);
+      const ops = editOps({ pacing: req.pacing ?? look.pacing, look, aspect: req.aspect ?? "9:16", hook: c.hook });
+      await store.edit([{ op: "trim_clip", id: clipId, in: Math.min(pad, c.start - a), out: Math.min(dur, c.end - a) }, ...ops], "agent", `Look: ${look.name}`);
 
       await setClip({}, "rendering", 0.7);
       const out = join(cdir, "clip.mp4");
       await render(store, { out, quality: "standard" });
       let video = out;
-      if (useSubtle) {
-        await setClip({}, `captions (${req.captionStyle})`, 0.85);
+      if (captionStyle) {
+        await setClip({}, `captions (${captionStyle})`, 0.85);
         const { transcripts } = await store.context();
         const p = await store.load();
         const words = timelineWords(p, transcripts).map((w) => ({ text: w.word.text.trim(), start: w.start, end: w.end }));
         video = join(cdir, "clip.captioned.mp4");
-        await captionFile({ input: out, output: video, style: req.captionStyle!, words, work: join(cdir, "subtle") });
+        await captionFile({ input: out, output: video, style: captionStyle, words, work: join(cdir, "subtle") });
       }
       const thumb = join(cdir, "thumb.jpg");
       await ffmpeg(["-y", "-v", "error", "-ss", "0.8", "-i", video, "-frames:v", "1", "-vf", "scale=360:-2", thumb]);
@@ -231,7 +244,10 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
       await setClip({ status: "done", video: relative(runDir, video), thumb: relative(runDir, thumb), duration: timelineDuration(await store.load()) }, "done", 1);
       store.close();
     } catch (err) {
-      await setClip({ status: "error", error: err instanceof Error ? err.message.split("\n")[0] : String(err) }, "failed", 1);
+      const msg = err instanceof Error ? err.message : String(err);
+      // Engine errors end with the useful line (the traceback's last line); keep that, not the first.
+      const lines = msg.split("\n").map((l) => l.trim()).filter(Boolean);
+      await setClip({ status: "error", error: (lines.length > 1 ? `${lines[0]} … ${lines[lines.length - 1]}` : msg).slice(0, 300) }, "failed", 1);
     }
   }
 
@@ -251,7 +267,8 @@ export const clipsModule: StudioModule = {
     if (path === "/options" && method === "GET")
       return {
         json: {
-          styles: EDIT_STYLES.map(({ id, name, look, tags }) => ({ id, name, look, tags })),
+          looks: LOOKS.map(({ id, name, forWhat, pacing, captions }) => ({ id, name, forWhat, pacing, captions })),
+          pacing: PACING.map(({ id, name, detail }) => ({ id, name, detail })),
           lengths: Object.entries(LENGTHS).map(([id, l]) => ({ id, label: l.label })),
           finder: activeFinder(),
         },
@@ -278,7 +295,7 @@ export const clipsModule: StudioModule = {
     {
       name: "make_clips",
       description:
-        "Make short clips. mode 'link': clip one video (url). mode 'topic': search YouTube for topic + objective and clip the best moments across the top results. Each clip is trimmed, reframed and edited in a style (punchy, clean, podcast, story, raw). Takes minutes; returns the finished clips.",
+        "Make short clips. mode 'link': clip one video (url). mode 'topic': search YouTube for topic + objective and clip the best moments across the top results. Each clip is trimmed, reframed and edited in a look (punchy, clean, podcast, bold, story, news, plain); pacing (fast/natural/relaxed) and captions (any subtle style or none) can override the look. Takes minutes; returns the finished clips.",
       input: {
         mode: z.enum(["link", "topic"]),
         url: z.string().optional(),
@@ -286,11 +303,12 @@ export const clipsModule: StudioModule = {
         objective: z.string().optional(),
         count: z.number().int().min(1).max(10).optional(),
         length: z.enum(["short", "medium", "long"]).optional(),
-        style: z.string().optional(),
-        captionStyle: z.string().optional().describe("subtle caption style for a finishing pass, e.g. glide"),
+        look: z.string().optional(),
+        pacing: z.enum(["fast", "natural", "relaxed"]).optional(),
+        captions: z.string().optional().describe('subtle caption style, e.g. glide, or "none"'),
       },
       async run(ctx, a) {
-        const { done } = await startRun(ctx, { count: 3, length: "medium", style: "punchy", ...a });
+        const { done } = await startRun(ctx, { count: 3, length: "medium", look: "punchy", ...a });
         const r = await done;
         if (r.status === "error") throw new Error(r.error);
         return r.clips.map((c, i) => `${i + 1}. ${c.title} (${c.duration?.toFixed(1) ?? "?"}s) [${c.status}]${c.reason ? ` – ${c.reason}` : ""}`).join("\n");

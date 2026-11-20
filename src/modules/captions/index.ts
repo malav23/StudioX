@@ -180,7 +180,7 @@ export async function captionFile(o: CaptionFileOptions): Promise<{ output: stri
   const args = [o.input, "--style", o.style, "--out", o.output, "--work", o.work];
   if (o.words?.length) {
     const info = await probe(o.input);
-    const wordsFile = join(o.work, "words.json");
+    const wordsFile = join(o.work, "studiox-words.json"); // not words.json: subtle copies --words to <work>/words.json
     await writeFile(
       wordsFile,
       JSON.stringify({
