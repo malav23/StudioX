@@ -436,7 +436,16 @@ export async function startServer(store: ProjectStore, opts: ServerOptions = {})
     // --- Modules (Reference, Captions, …) ----------------------------------------------
     if (path === "/api/modules" && method === "GET") return send(res, 200, { modules: moduleManifest(), doctor: await moduleDoctor() });
     if (path.startsWith("/api/m/")) {
-      const out = await routeModule(store, broadcast, path, { method, query: url.searchParams, body: <T>() => json<T>(req) });
+      const out = await routeModule(store, broadcast, path, {
+        method,
+        query: url.searchParams,
+        body: <T>() => json<T>(req),
+        saveTo: async (file: string) => {
+          await mkdir(resolve(file, ".."), { recursive: true });
+          await pipeline(req, createWriteStream(file));
+          return (await stat(file)).size;
+        },
+      });
       if (!out) return send(res, 404, { error: "not found" });
       if ("file" in out) {
         if (!existsSync(out.file)) return send(res, 404, { error: "not found" });

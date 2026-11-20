@@ -1,0 +1,300 @@
+// Clipping: long videos → finished short clips.
+//   From a link:  one video → the best N moments → clips in an edit style.
+//   From a topic: topic + objective → YouTube search → the best moments across the top results → clips.
+// Each clip is a real Studiox project (trimmed, reframed, styled by the editor engine), rendered to MP4,
+// optionally finished with subtle captions.
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { z } from "zod";
+import { ffmpeg, probe } from "../../core/ffmpeg.js";
+import { jobs } from "../../core/jobs.js";
+import { analyzeMedia, importMedia } from "../../core/media.js";
+import { ProjectStore } from "../../core/project.js";
+import { render } from "../../core/render.js";
+import { timelineDuration, timelineWords, uid } from "../../core/shared/timeline.js";
+import { captionFile } from "../captions/index.js";
+import { ModuleError, type ModuleContext, type StudioModule } from "../types.js";
+import { activeFinder, findMoments, type FinderId } from "./find.js";
+import { EDIT_STYLES } from "./styles.js";
+import { downloadSection, fetchCaptions, searchYouTube, videoInfo, type SourceVideo, type TWord } from "./youtube.js";
+
+export const LENGTHS = {
+  short: { min: 15, max: 35, label: "15–35s" },
+  medium: { min: 30, max: 60, label: "30–60s" },
+  long: { min: 55, max: 90, label: "55–90s" },
+} as const;
+export type LengthId = keyof typeof LENGTHS;
+
+export interface ClipRequest {
+  mode: "link" | "topic";
+  url?: string;
+  topic?: string;
+  objective?: string;
+  count: number;
+  length: LengthId;
+  style: string;
+  aspect?: "9:16" | "1:1" | "16:9";
+  /** subtle caption style for a finishing pass (replaces the style's own captions). */
+  captionStyle?: string | null;
+}
+
+export interface Clip {
+  id: string;
+  sourceId: string;
+  start: number;
+  end: number;
+  title: string;
+  hook: string | null;
+  reason: string;
+  score: number;
+  status: "queued" | "rendering" | "done" | "error";
+  stage?: string;
+  /** Files relative to the run folder. */
+  video?: string;
+  thumb?: string;
+  duration?: number;
+  error?: string;
+}
+
+export interface ClipRun {
+  id: string;
+  createdAt: string;
+  request: ClipRequest;
+  status: "running" | "done" | "error";
+  stage: string;
+  progress: number;
+  error?: string;
+  finder?: FinderId;
+  sources: SourceVideo[];
+  clips: Clip[];
+}
+
+// ---------------------------------------------------------------- persistence
+
+const locks = new WeakMap<object, Promise<unknown>>();
+async function withRuns<T>(ctx: ModuleContext, fn: (runs: ClipRun[]) => T | Promise<T>): Promise<T> {
+  const prev = locks.get(ctx.store) ?? Promise.resolve();
+  const next = prev.then(async () => {
+    const file = join(await ctx.dataDir(), "runs.json");
+    const runs: ClipRun[] = existsSync(file) ? JSON.parse(await readFile(file, "utf8")) : [];
+    const out = await fn(runs);
+    await writeFile(file, JSON.stringify(runs, null, 1));
+    return out;
+  });
+  locks.set(ctx.store, next.catch(() => {}));
+  return next;
+}
+
+/** Runs working in this process. A "running" run that isn't here was cut off by a restart. */
+const active = new Set<string>();
+
+export const listRuns = (ctx: ModuleContext) =>
+  withRuns(ctx, (runs) => {
+    for (const r of runs)
+      if (r.status === "running" && !active.has(r.id)) {
+        Object.assign(r, { status: "error", stage: "Interrupted", error: "Studiox stopped before this finished. Start it again to remake these clips." });
+        for (const c of r.clips) if (c.status !== "done") Object.assign(c, { status: "error", error: c.error ?? "interrupted" });
+      }
+    return runs.slice();
+  });
+
+async function update(ctx: ModuleContext, id: string, f: (r: ClipRun) => void): Promise<ClipRun> {
+  const run = await withRuns(ctx, (runs) => {
+    const r = runs.find((x) => x.id === id);
+    if (!r) throw new ModuleError(`no run ${id}`, 404);
+    f(r);
+    return structuredClone(r);
+  });
+  ctx.emit("run", run);
+  return run;
+}
+
+// ---------------------------------------------------------------- pipeline
+
+export async function startRun(ctx: ModuleContext, req: ClipRequest): Promise<{ run: ClipRun; done: Promise<ClipRun> }> {
+  const count = Math.max(1, Math.min(10, Math.round(req.count || 3)));
+  const length = LENGTHS[req.length] ? req.length : "medium";
+  const style = EDIT_STYLES.find((s) => s.id === req.style) ?? EDIT_STYLES[0];
+  if (req.mode === "link" && !/^https?:\/\//i.test(req.url ?? "")) throw new ModuleError("Paste a video link (YouTube or any site yt-dlp supports)");
+  if (req.mode === "topic" && !req.topic?.trim()) throw new ModuleError("Add a topic to search for");
+  const request: ClipRequest = { ...req, count, length, style: style.id, aspect: req.aspect ?? "9:16" };
+
+  const run: ClipRun = { id: uid("run"), createdAt: new Date().toISOString(), request, status: "running", stage: "Starting", progress: 0.01, sources: [], clips: [] };
+  active.add(run.id);
+  await withRuns(ctx, (runs) => void runs.unshift(run));
+  ctx.emit("run", run);
+
+  const label = request.mode === "link" ? "Clipping a video" : `Clipping “${request.topic!.slice(0, 32)}”`;
+  const done = jobs
+    .run("clips", label, (update_) => pipeline(ctx, run.id, request, update_))
+    .catch((err) => update(ctx, run.id, (r) => Object.assign(r, { status: "error", error: err instanceof Error ? err.message : String(err), stage: "Failed" })))
+    .finally(() => active.delete(run.id));
+  return { run, done };
+}
+
+async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (p: number, d?: string) => void): Promise<ClipRun> {
+  const dir = join(await ctx.dataDir(), id);
+  await mkdir(dir, { recursive: true });
+  const stage = async (progress: number, text: string, extra?: (r: ClipRun) => void) => {
+    job(progress, text);
+    await update(ctx, id, (r) => {
+      r.stage = text;
+      r.progress = progress;
+      extra?.(r);
+    });
+  };
+  const { min, max } = LENGTHS[req.length];
+
+  // 1. Sources
+  let sources: SourceVideo[];
+  if (req.mode === "link") {
+    await stage(0.03, "Reading the video");
+    sources = [await videoInfo(req.url!)];
+  } else {
+    await stage(0.03, "Searching YouTube");
+    const query = [req.topic, req.objective].filter(Boolean).join(" ");
+    const found = await searchYouTube(query, 12);
+    const usable = found.filter((v) => v.duration >= 120 && v.duration <= 3 * 3600);
+    sources = (usable.length ? usable : found).slice(0, Math.min(5, Math.ceil(req.count / 2) + 2));
+    if (!sources.length) throw new Error(`YouTube returned nothing for “${query}”`);
+  }
+  await stage(0.08, `Reading ${sources.length === 1 ? "the transcript" : `${sources.length} transcripts`}`, (r) => (r.sources = sources));
+
+  // 2. Transcripts: the video's own captions (word timings, nothing downloaded).
+  //    We never download a whole video or its whole audio; only the clipped seconds are fetched later.
+  const withWords: { video: SourceVideo; words: TWord[] }[] = [];
+  for (const [i, v] of sources.entries()) {
+    const words = await fetchCaptions(v.url, join(dir, "sources", v.id || String(i)));
+    if (words?.length) withWords.push({ video: v, words });
+  }
+  if (!withWords.length)
+    throw new Error(req.mode === "link" ? "This video has no captions to read, so its moments can't be found without downloading it in full." : "None of the videos found have captions to read. Try a broader topic.");
+  if (req.mode === "topic" && withWords.length < sources.length)
+    await stage(0.26, `Skipped ${sources.length - withWords.length} video${sources.length - withWords.length === 1 ? "" : "s"} without captions`, (r) => (r.sources = withWords.map((w) => w.video)));
+
+  // 3. Moments
+  await stage(0.28, activeFinder() === "local" ? "Scoring moments" : "Finding the best moments");
+  const { finder, moments } = await findMoments({ sources: withWords, count: req.count, minLen: min, maxLen: max, topic: req.topic, objective: req.objective });
+  if (!moments.length) throw new Error(`No ${LENGTHS[req.length].label} moments found. Try a different length.`);
+  const clips: Clip[] = moments.map((m) => ({ id: uid("c"), ...m, status: "queued" }));
+  await stage(0.32, `Found ${clips.length} moment${clips.length === 1 ? "" : "s"}`, (r) => {
+    r.finder = finder;
+    r.clips = clips;
+  });
+
+  // 4. Make each clip
+  const style = EDIT_STYLES.find((s) => s.id === req.style)!;
+  const share = 0.66 / clips.length;
+  for (const [n, c] of clips.entries()) {
+    const base = 0.32 + n * share;
+    const setClip = (patch: Partial<Clip>, text: string, p = 0) =>
+      stage(base + share * p, `Clip ${n + 1} of ${clips.length}: ${text}`, (r) => Object.assign(r.clips.find((x) => x.id === c.id)!, patch, { stage: text }));
+    try {
+      const src = sources.find((s) => s.id === c.sourceId)!;
+      const cdir = join(dir, c.id);
+      await mkdir(cdir, { recursive: true });
+      const pad = 1;
+      const a = Math.max(0, c.start - pad);
+      await setClip({ status: "rendering" }, "downloading", 0.05);
+      const file = join(cdir, "source.mp4");
+      await downloadSection(src.url, a, c.end + pad, file);
+
+      await setClip({}, "transcribing", 0.3);
+      const store = await ProjectStore.create(cdir, c.title);
+      const [asset] = await importMedia(store, [file], { role: "main", origin: "agent" });
+      await analyzeMedia(store, asset.id, { steps: ["waveform", "silences", "transcript"] });
+
+      await setClip({}, `editing (${style.name})`, 0.55);
+      const project = await store.load();
+      const dur = (await probe(file)).duration;
+      const clipId = project.clips[0].id;
+      const useSubtle = !!req.captionStyle;
+      const ops = style.ops({ hook: c.hook, aspect: req.aspect ?? "9:16" }).map((o) => (useSubtle && o.op === "set_captions" ? { ...o, enabled: false } : o));
+      await store.edit([{ op: "trim_clip", id: clipId, in: Math.min(pad, c.start - a), out: Math.min(dur, c.end - a) }, ...ops], "agent", `Style: ${style.name}`);
+
+      await setClip({}, "rendering", 0.7);
+      const out = join(cdir, "clip.mp4");
+      await render(store, { out, quality: "standard" });
+      let video = out;
+      if (useSubtle) {
+        await setClip({}, `captions (${req.captionStyle})`, 0.85);
+        const { transcripts } = await store.context();
+        const p = await store.load();
+        const words = timelineWords(p, transcripts).map((w) => ({ text: w.word.text.trim(), start: w.start, end: w.end }));
+        video = join(cdir, "clip.captioned.mp4");
+        await captionFile({ input: out, output: video, style: req.captionStyle!, words, work: join(cdir, "subtle") });
+      }
+      const thumb = join(cdir, "thumb.jpg");
+      await ffmpeg(["-y", "-v", "error", "-ss", "0.8", "-i", video, "-frames:v", "1", "-vf", "scale=360:-2", thumb]);
+      const runDir = dir;
+      await setClip({ status: "done", video: relative(runDir, video), thumb: relative(runDir, thumb), duration: timelineDuration(await store.load()) }, "done", 1);
+      store.close();
+    } catch (err) {
+      await setClip({ status: "error", error: err instanceof Error ? err.message.split("\n")[0] : String(err) }, "failed", 1);
+    }
+  }
+
+  const ok = (await listRuns(ctx)).find((r) => r.id === id)!.clips.filter((c) => c.status === "done").length;
+  return update(ctx, id, (r) => Object.assign(r, { status: ok ? "done" : "error", stage: ok ? `${ok} clip${ok === 1 ? "" : "s"} ready` : "No clips could be made", progress: 1, error: ok ? undefined : "Every clip failed; see each clip for the reason" }));
+}
+
+// ---------------------------------------------------------------- module
+
+export const clipsModule: StudioModule = {
+  id: "clips",
+  title: "Clips",
+  summary: "Turn a long video, or a topic searched on YouTube, into finished short clips.",
+
+  async route(ctx, req) {
+    const { method, path } = req;
+    if (path === "/options" && method === "GET")
+      return {
+        json: {
+          styles: EDIT_STYLES.map(({ id, name, look, tags }) => ({ id, name, look, tags })),
+          lengths: Object.entries(LENGTHS).map(([id, l]) => ({ id, label: l.label })),
+          finder: activeFinder(),
+        },
+      };
+    if (path === "/runs" && method === "GET") return { json: await listRuns(ctx) };
+    if (path === "/runs" && method === "POST") return { json: (await startRun(ctx, await req.body<ClipRequest>())).run };
+    let m: RegExpMatchArray | null;
+    if ((m = path.match(/^\/runs\/(run\w+)$/)) && method === "DELETE") {
+      await withRuns(ctx, (runs) => {
+        const i = runs.findIndex((r) => r.id === m![1]);
+        if (i >= 0 && runs[i].status === "running") throw new ModuleError("That run is still working");
+        if (i >= 0) runs.splice(i, 1);
+      });
+      await rm(join(await ctx.dataDir(), m[1]), { recursive: true, force: true });
+      ctx.emit("removed", { id: m[1] });
+      return { json: { ok: true } };
+    }
+    if ((m = path.match(/^\/file\/(run\w+)\/(c\w+)\/([\w.-]+\.(?:mp4|jpg))$/)) && method === "GET")
+      return { file: join(await ctx.dataDir(), m[1], m[2], m[3]), download: req.query.has("download") };
+    return undefined;
+  },
+
+  tools: [
+    {
+      name: "make_clips",
+      description:
+        "Make short clips. mode 'link': clip one video (url). mode 'topic': search YouTube for topic + objective and clip the best moments across the top results. Each clip is trimmed, reframed and edited in a style (punchy, clean, podcast, story, raw). Takes minutes; returns the finished clips.",
+      input: {
+        mode: z.enum(["link", "topic"]),
+        url: z.string().optional(),
+        topic: z.string().optional(),
+        objective: z.string().optional(),
+        count: z.number().int().min(1).max(10).optional(),
+        length: z.enum(["short", "medium", "long"]).optional(),
+        style: z.string().optional(),
+        captionStyle: z.string().optional().describe("subtle caption style for a finishing pass, e.g. glide"),
+      },
+      async run(ctx, a) {
+        const { done } = await startRun(ctx, { count: 3, length: "medium", style: "punchy", ...a });
+        const r = await done;
+        if (r.status === "error") throw new Error(r.error);
+        return r.clips.map((c, i) => `${i + 1}. ${c.title} (${c.duration?.toFixed(1) ?? "?"}s) [${c.status}]${c.reason ? ` – ${c.reason}` : ""}`).join("\n");
+      },
+    },
+  ],
+};

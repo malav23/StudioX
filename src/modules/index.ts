@@ -5,9 +5,10 @@ import { ENGINES_DIR } from "../core/engines.js";
 import type { ProjectStore } from "../core/project.js";
 import { captionsModule } from "./captions/index.js";
 import { referenceModule } from "./reference/index.js";
+import { clipsModule } from "./clips/index.js";
 import { moduleContext, ModuleError, type ModuleRequest, type ModuleResponse, type StudioModule } from "./types.js";
 
-export const MODULES: StudioModule[] = [referenceModule, captionsModule];
+export const MODULES: StudioModule[] = [clipsModule, captionsModule, referenceModule];
 
 export { ModuleError } from "./types.js";
 export type { StudioModule, ToolDef } from "./types.js";

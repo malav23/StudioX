@@ -17,6 +17,8 @@ export interface ModuleRequest {
   path: string;
   query: URLSearchParams;
   body<T = any>(): Promise<T>;
+  /** Stream the raw request body to a file (uploads). Returns bytes written. */
+  saveTo(file: string): Promise<number>;
 }
 
 export type ModuleResponse =
