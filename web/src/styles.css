@@ -1,46 +1,56 @@
-@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/bricolage-grotesque";
 @import "@fontsource-variable/jetbrains-mono";
 
 :root {
-  /* Warm charcoal surfaces (reference: soft, rounded, low-contrast chrome). */
-  --bg: #0a0909;
-  --s1: #111010;
-  --s2: #1a1818;
-  --s3: #232020;
-  --s4: #2e2a2a;
-  --border: rgba(255, 240, 235, 0.05);
-  --border-2: rgba(255, 240, 235, 0.11);
+  /* Studiox light: white surfaces on a cool gray canvas. Ink-black primary actions.
+     Tally red (the camera's recording light) = playhead and live work. Violet = the agent. */
+  --bg: #f2f3f5;
+  --s1: #ffffff;
+  --s2: #f7f8fa;
+  --s3: #eef0f3;
+  --s4: #e3e6eb;
+  --border: #e6e8ec;
+  --border-2: #d6d9e0;
 
-  --text: #f3eeec;
-  --text-2: #bcb2af;
-  --text-3: #877d7a;
+  --text: #12141a;
+  --text-2: #4a4f5c;
+  --text-3: #8a8f9b;
 
-  /* Lime = playhead, selection, progress, grid. Coral = the active tool. Violet = the agent. */
-  --lime: #e8f47c;
-  --lime-soft: rgba(232, 244, 124, 0.16);
-  --accent: #ff5c5c;
-  --accent-hi: #ff7272;
-  --accent-soft: rgba(255, 92, 92, 0.16);
-  --select: #e8f47c;
-  --select-soft: rgba(232, 244, 124, 0.16);
-  --agent: #b4a2ff;
-  --agent-soft: rgba(180, 162, 255, 0.14);
-  --filler: #f2c14e;
-  --filler-soft: rgba(242, 193, 78, 0.16);
-  --danger: #ff6b6b;
-  --ok: #7fd99a;
+  --ink: #12141a;
+  --tally: #e5372b;
+  --tally-soft: rgba(229, 55, 43, 0.1);
 
-  --track-main: #4a6fd6;
-  --track-broll: #2f9e74;
-  --track-zoom: #e0913a;
+  /* "lime" kept as a token name for upstream compatibility: it is the playhead/selection color. */
+  --lime: #e5372b;
+  --lime-soft: rgba(229, 55, 43, 0.1);
+  --accent: #12141a;
+  --accent-hi: #2a2e38;
+  --accent-soft: rgba(18, 20, 26, 0.07);
+  --select: #2f6bff;
+  --select-soft: rgba(47, 107, 255, 0.12);
+  --agent: #6a4fd8;
+  --agent-soft: rgba(106, 79, 216, 0.1);
+  --filler: #b7791f;
+  --filler-soft: rgba(214, 158, 46, 0.16);
+  --danger: #d92d20;
+  --ok: #12a150;
+
+  --track-main: #3d63dd;
+  --track-broll: #12a17b;
+  --track-zoom: #e08a1e;
   --track-caption: #c2489a;
 
-  --font: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 1px rgba(16, 24, 40, 0.03);
+  --shadow-2: 0 8px 24px -6px rgba(16, 24, 40, 0.14), 0 2px 6px rgba(16, 24, 40, 0.06);
+
+  --font: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --display: "Bricolage Grotesque Variable", "Geist Variable", sans-serif;
   --mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
   --r-sm: 8px;
   --r: 12px;
   --r-lg: 16px;
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 * {
@@ -56,7 +66,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font: 12.5px/1.5 var(--font);
-  font-feature-settings: "cv11", "ss01";
+  font-feature-settings: "ss01";
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
@@ -2692,14 +2702,14 @@ textarea {
 }
 input:not([type="range"]):not([type="checkbox"]):not([type="color"]),
 select {
-  background: var(--bg);
-  border-color: transparent;
+  background: var(--s1);
+  border-color: var(--border-2);
   height: 32px;
 }
 input:focus,
 select:focus {
-  border-color: var(--lime) !important;
-  box-shadow: 0 0 0 3px var(--lime-soft) !important;
+  border-color: var(--select) !important;
+  box-shadow: 0 0 0 3px var(--select-soft) !important;
 }
 input[type="checkbox"]:checked {
   background: var(--lime);

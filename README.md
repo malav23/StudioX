@@ -1,3 +1,27 @@
+# Studiox
+
+Local-first AI video studio. One editor, one project, one MCP surface, with modules on top:
+
+| Workspace | What it does | Engine |
+|---|---|---|
+| **Edit** | Text-based editing, retakes, zooms, reframing, notes Claude fixes | cutroom (forked) |
+| **Reference** | Dissect a video you want to match; score your edit 0–100; pin the fixes as notes | dissect (vendored) |
+| **Captions** | 35 animated caption styles with smart highlights, as a finishing pass | subtle (vendored) |
+| **Clips** | One long recording → many shorts (in development) | — |
+
+```bash
+npm install && npm run build
+npx tsx src/cli.ts ~/Desktop/recording.mp4      # open the studio on a recording
+claude mcp add studiox -- node "$PWD/dist/cli.js" mcp
+```
+
+Needs Node 20+, ffmpeg and uv. Architecture, module contract and the clipping plan: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Vendored engines and pinned commits: [engines/UPSTREAM.md](engines/UPSTREAM.md).
+
+---
+
+The editor core below is cutroom's original documentation.
+
 <p align="center"><img src="assets/brand/banner.png" alt="cutroom: Point at it. Claude fixes it." width="100%"></p>
 
 # cutroom

@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 
 export interface Job {
   id: string;
-  kind: "analyze" | "export" | "preview" | "voice";
+  // Core kinds plus module kinds ("reference", "check", "captions", …).
+  kind: "analyze" | "export" | "preview" | "voice" | (string & {});
   label: string;
   status: "running" | "done" | "error";
   progress: number;

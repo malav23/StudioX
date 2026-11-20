@@ -17,3 +17,5 @@ launch/out/
 launch/.env.local
 launch/rough/.spec.json
 upstream/
+.playwright-mcp/
+.dev-project/

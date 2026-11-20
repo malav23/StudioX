@@ -194,7 +194,7 @@ export async function connect() {
       await loadState();
       break;
     } catch (err) {
-      if (attempt === 2) toast(`Can't reach the cutroom server (${(err as Error).message}). Retrying…`, "error");
+      if (attempt === 2) toast(`Can't reach the Studiox server (${(err as Error).message}). Retrying…`, "error");
       await new Promise((r) => setTimeout(r, Math.min(5000, 500 * 2 ** attempt)));
     }
   }
@@ -225,6 +225,7 @@ export async function connect() {
         store.set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }));
         if (job.status === "error") toast(`${job.label} failed: ${job.error}`, "error");
         if (job.status === "done" && job.kind === "export") toast(`Exported ${job.result?.file}`, "info");
+        if (job.status !== "running" && ["reference", "check", "captions"].includes(job.kind)) store.set((s) => ({ moduleTick: s.moduleTick + 1 }));
         const failed = job.status === "done" && job.kind === "analyze" && typeof job.result?.transcript === "string" && job.result.transcript.startsWith("failed");
         if (failed) toast(`Transcription ${String(job.result!.transcript)}. Run \`cutroom doctor\` to check your setup.`, "error");
         if (job.status === "done" && job.kind === "analyze") {
@@ -239,6 +240,8 @@ export async function connect() {
         void loadStyles();
       } else if (msg.type === "review") {
         void loadReview();
+      } else if (msg.type === "module") {
+        store.set((s) => ({ moduleTick: s.moduleTick + 1 }));
       } else if (msg.type === "brand") {
         store.set({ brand: msg.brand });
         void loadBrand();
@@ -247,3 +250,10 @@ export async function connect() {
   };
   open();
 }
+
+/** Module endpoints (/api/m/<id>/*). Errors throw; callers toast. */
+export const mod = {
+  get: <T,>(id: string, path: string) => request<T>("GET", `/api/m/${id}${path}`),
+  post: <T,>(id: string, path: string, body?: unknown) => request<T>("POST", `/api/m/${id}${path}`, body ?? {}),
+  del: <T,>(id: string, path: string) => request<T>("DELETE", `/api/m/${id}${path}`),
+};

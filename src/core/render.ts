@@ -40,6 +40,8 @@ export interface RenderOptions {
   audioOnly?: boolean;
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
+  /** Render a modified copy of the project (e.g. captions off for a subtle finishing pass). The store is not changed. */
+  transform?: (project: Project) => Project;
 }
 
 const QUALITY = {
@@ -49,7 +51,8 @@ const QUALITY = {
 };
 
 export async function render(store: ProjectStore, opts: RenderOptions): Promise<{ out: string; duration: number; plan: RenderPlan }> {
-  const project = await store.load();
+  const loaded = await store.load();
+  const project = opts.transform ? opts.transform(structuredClone(loaded)) : loaded;
   const { transcripts } = await store.context();
   const range = opts.still && opts.range ? { start: opts.range.start, end: opts.range.start + 1 / project.settings.fps } : opts.range;
   const plan = buildPlan(project, transcripts, range);

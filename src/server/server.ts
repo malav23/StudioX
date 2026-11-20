@@ -31,6 +31,7 @@ import { createVoiceNote } from "../core/voice.js";
 import { diffProjects } from "../core/shared/diff.js";
 import { findRetakes, useTakeOps } from "../core/shared/retakes.js";
 import { BUILTIN_LOOKS, parseCube } from "../core/shared/looks.js";
+import { ModuleError, moduleDoctor, moduleManifest, routeModule } from "../modules/index.js";
 
 export interface ServerOptions {
   port?: number;
@@ -117,7 +118,7 @@ export async function startServer(store: ProjectStore, opts: ServerOptions = {})
       }
       await route(req, res);
     } catch (err) {
-      const status = err instanceof EditError || err instanceof BadRequest ? 400 : 500;
+      const status = err instanceof ModuleError ? err.status : err instanceof EditError || err instanceof BadRequest ? 400 : 500;
       if (status === 500) console.error(err);
       if (!res.headersSent) send(res, status, { error: err instanceof Error ? err.message : String(err) });
       else res.end();
@@ -408,6 +409,18 @@ export async function startServer(store: ProjectStore, opts: ServerOptions = {})
       const file = resolve(store.exportDir, decodeURIComponent(m[1]));
       if (!file.startsWith(store.exportDir + sep)) return send(res, 403, { error: "forbidden" });
       return serveFile(req, res, file, url.searchParams.has("download"));
+    }
+
+    // --- Modules (Reference, Captions, …) ----------------------------------------------
+    if (path === "/api/modules" && method === "GET") return send(res, 200, { modules: moduleManifest(), doctor: await moduleDoctor() });
+    if (path.startsWith("/api/m/")) {
+      const out = await routeModule(store, broadcast, path, { method, query: url.searchParams, body: <T>() => json<T>(req) });
+      if (!out) return send(res, 404, { error: "not found" });
+      if ("file" in out) {
+        if (!existsSync(out.file)) return send(res, 404, { error: "not found" });
+        return serveFile(req, res, out.file, out.download);
+      }
+      return send(res, out.status ?? 200, out.json);
     }
 
     if (method === "GET" && !path.startsWith("/api/")) {

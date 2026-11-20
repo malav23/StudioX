@@ -7,7 +7,7 @@ import type { AgentPresence, BrandKit, Feedback, HistoryEntry, Project, Silence,
 
 export interface Job {
   id: string;
-  kind: "analyze" | "export" | "preview" | "voice";
+  kind: "analyze" | "export" | "preview" | "voice" | "reference" | "check" | "captions" | (string & {});
   label: string;
   status: "running" | "done" | "error";
   progress: number;
@@ -23,6 +23,9 @@ export const STEP_LABELS: Record<string, string> = {
   thumbs: "Making thumbnails",
   transcript: "Transcribing",
   proxy: "Optimizing for playback",
+  reference: "Dissecting reference",
+  check: "Scoring vs reference",
+  captions: "Rendering captions",
 };
 
 export interface Toast {
@@ -64,6 +67,9 @@ export interface Styles {
   luts: string[];
 }
 
+export const WORKSPACES = ["edit", "reference", "captions", "clips"] as const;
+export type Workspace = (typeof WORKSPACES)[number];
+
 export interface State {
   connected: boolean;
   styles: Styles | null;
@@ -100,6 +106,10 @@ export interface State {
   // View
   pps: number;
   leftTab: "transcript" | "media" | "takes";
+  /** Studiox workspace shown in the main area. */
+  workspace: Workspace;
+  /** Bumped on every module event, so module views can refetch. */
+  moduleTick: number;
   rightTab: "feedback" | "edit" | "style" | "output";
   /** Narrow windows show the inspector as a slide-over. */
   inspectorOpen: boolean;
@@ -165,6 +175,15 @@ export const store = createStore<State>({
   words: null,
   pps: 40,
   leftTab: "transcript",
+  workspace: (() => {
+    try {
+      const w = localStorage.getItem("studiox:workspace");
+      return (WORKSPACES as readonly string[]).includes(w ?? "") ? (w as Workspace) : "edit";
+    } catch {
+      return "edit";
+    }
+  })(),
+  moduleTick: 0,
   rightTab: "feedback",
   inspectorOpen: false,
   leftOpen: true,

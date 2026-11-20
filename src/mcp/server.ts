@@ -40,6 +40,7 @@ import { findRetakes, useTakeOps } from "../core/shared/retakes.js";
 import { existsSync, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { OpSchema } from "./schema.js";
+import { MODULES, moduleContextFor } from "../modules/index.js";
 
 const VERSION: string = (() => {
   try {
@@ -49,7 +50,7 @@ const VERSION: string = (() => {
   }
 })();
 
-const INSTRUCTIONS = `cutroom is a local video editor for talking-head videos. Typical workflow:
+const INSTRUCTIONS = `Studiox is a local video studio for talking-head videos (editor: cutroom engine). Typical workflow:\n0. If the user shares a video they want to match, add_reference first, read it with get_reference, edit toward it,\n   then check_against_reference (as_notes: true) and work through the notes. For finished captions use render_pro_captions.
 1. create_project (or open_project) with the recording(s). Import runs transcription + silence detection.
 2. get_timeline and get_transcript to understand the footage; view_frames to see it; find_retakes for redone lines.
 3. edit with batched ops: remove_fillers, remove_silences, remove_text / remove_words for flubs,
@@ -74,7 +75,7 @@ export async function startMcp(initialProject?: string): Promise<void> {
   let store: ProjectStore | undefined = initialProject ? await ProjectStore.open(initialProject) : undefined;
   let editor: RunningServer | undefined;
 
-  const server = new McpServer({ name: "cutroom", version: VERSION }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "studiox", version: VERSION }, { instructions: INSTRUCTIONS });
 
   // Presence heartbeat so the editor can show that an agent is connected (and watching for feedback).
   let watching = false;
@@ -532,6 +533,31 @@ Tell me what you cut and why.`,
       ],
     }),
   );
+
+  // Module tools (Reference, Captions, …): same handlers the editor uses.
+  for (const mod of MODULES) {
+    for (const t of mod.tools ?? []) {
+      tool(
+        t.name,
+        t.description,
+        t.input as z.ZodRawShape,
+        async (args, progress) => {
+          // Resolve the project only when the tool touches it (some tools, like list_caption_styles, don't).
+          const ctx = {
+            get store() {
+              return need();
+            },
+            emit: () => {},
+            dataDir: () => moduleContextFor(need(), mod.id).dataDir(),
+          };
+          const out = await t.run(ctx, args, progress);
+          if (typeof out === "string") return text(out);
+          return { content: [{ type: "text", text: out.text }, ...(out.images ?? []).map((i) => ({ type: "image" as const, ...i }))] };
+        },
+        { readOnlyHint: t.readOnly },
+      );
+    }
+  }
 
   await server.connect(new StdioServerTransport());
   void beat();

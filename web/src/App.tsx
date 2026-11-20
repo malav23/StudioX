@@ -10,13 +10,15 @@ import { Composer } from "./components/Feedback";
 import { Takes } from "./components/Takes";
 import { Palette } from "./components/Palette";
 import { store, toast, useStore } from "./store";
+import { Rail } from "./components/Rail";
+import { ReferenceWorkspace } from "./workspaces/Reference";
+import { CaptionsWorkspace } from "./workspaces/Captions";
+import { ClipsWorkspace } from "./workspaces/Clips";
 
 export function App() {
   const ready = useStore((s) => !!s.project);
-  const leftTab = useStore((s) => s.leftTab);
-  const leftOpen = useStore((s) => s.leftOpen);
-  const rightOpen = useStore((s) => s.rightOpen);
   const toasts = useStore((s) => s.toasts);
+  const workspace = useStore((s) => s.workspace);
   const dropping = useFileDrop();
 
   const toastList = (
@@ -31,11 +33,37 @@ export function App() {
   if (!ready)
     return (
       <div style={{ display: "grid", placeItems: "center", height: "100%", color: "var(--text-3)" }}>
-        Connecting to cutroom…
+        Connecting to Studiox…
         {toastList}
       </div>
     );
 
+  return (
+    <div className="shell">
+      <Rail />
+      <div className="shell-main">
+        {workspace === "edit" ? (
+          <EditWorkspace />
+        ) : (
+          <>
+            <TitleBar />
+            <div className="ws-scroll">{workspace === "reference" ? <ReferenceWorkspace /> : workspace === "captions" ? <CaptionsWorkspace /> : <ClipsWorkspace />}</div>
+          </>
+        )}
+      </div>
+      {toastList}
+      <Composer />
+      <Palette />
+      {dropping && <div className="drop-overlay">Drop to import</div>}
+    </div>
+  );
+}
+
+/** The editor (cutroom engine): transcript, player, inspector, timeline. */
+function EditWorkspace() {
+  const leftTab = useStore((s) => s.leftTab);
+  const leftOpen = useStore((s) => s.leftOpen);
+  const rightOpen = useStore((s) => s.rightOpen);
   return (
     <div className="app">
       <TitleBar />
@@ -63,10 +91,6 @@ export function App() {
         {rightOpen && <Inspector />}
       </div>
       <Timeline />
-      {toastList}
-      <Composer />
-      <Palette />
-      {dropping && <div className="drop-overlay">Drop to import</div>}
     </div>
   );
 }

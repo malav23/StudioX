@@ -39,10 +39,6 @@ export function TitleBar() {
 
   return (
     <div className="titlebar">
-      <button className="brand-btn" title="cutroom" onClick={() => openPanel("feedback")}>
-        <img src="/icon-128.png" alt="cutroom" width="30" height="30" />
-      </button>
-      <div className="title-sep" />
       <div className="doc-tab">
         <span className="doc-chip">Project</span>
         <span className="doc-name">{name}</span>
@@ -67,7 +63,7 @@ export function TitleBar() {
       ))}
       <span
         className={`agent-pill ${live ? "live" : agent?.watching ? "watching" : agent ? "connected" : ""}`}
-        title={!connected ? "Disconnected from the cutroom server; retrying" : agent ? "An agent is connected over MCP" : "No agent connected"}
+        title={!connected ? "Disconnected from the Studiox server; retrying" : agent ? "An agent is connected over MCP" : "No agent connected"}
       >
         <span className="dot" />
         {!connected ? "Offline" : live ? "Claude editing" : agent?.watching ? "Claude watching" : agent ? "Claude connected" : "No agent"}

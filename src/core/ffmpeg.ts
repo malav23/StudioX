@@ -15,6 +15,8 @@ export interface RunOptions {
   /** Called with each complete stderr line (e.g. silencedetect output), so nothing is lost to truncation. */
   onStderrLine?: (line: string) => void;
   cwd?: string;
+  /** Extra environment variables for the child. */
+  env?: Record<string, string>;
 }
 
 export interface RunResult {
@@ -24,7 +26,7 @@ export interface RunResult {
 
 export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], cwd: opts.cwd, signal: opts.signal });
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], cwd: opts.cwd, signal: opts.signal, env: opts.env ? { ...process.env, ...opts.env } : undefined });
     const out: Buffer[] = [];
     let err = "";
     let errLine = "";

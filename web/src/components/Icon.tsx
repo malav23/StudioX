@@ -1,4 +1,8 @@
 const PATHS: Record<string, string> = {
+  target: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 16a4 4 0 100-8 4 4 0 000 8zM12 12h.01",
+  clips: "M7 3h10v4H7zM4 9h16v12H4zM9 13l5 2.5L9 18z",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  external: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5",
   play: "M7 4.5v15l12-7.5z",
   pause: "M6 4h4v16H6zM14 4h4v16h-4z",
   back: "M11 6v12l-8.5-6zM21 6v12l-8.5-6z",

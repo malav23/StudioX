@@ -471,7 +471,7 @@ function runs(placed: PlacedClip[]): Run[] {
   return out;
 }
 
-/** Waveform for a run of clips; the part before the playhead is lime. */
+/** Waveform for a run of clips; the part before the playhead is tally red. */
 function AudioRun({ run, placed, pps }: { run: Run; placed: PlacedClip[]; pps: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const lime = useRef<HTMLCanvasElement>(null);
@@ -480,8 +480,8 @@ function AudioRun({ run, placed, pps }: { run: Run; placed: PlacedClip[]; pps: n
   const left = run.start * pps + 4;
   useEffect(() => {
     for (const [c, color] of [
-      [ref.current, "rgba(255,240,235,0.32)"],
-      [lime.current, "#e8f47c"],
+      [ref.current, "rgba(18,20,26,0.3)"],
+      [lime.current, "#e5372b"],
     ] as const) {
       if (!c) continue;
       const dpr = window.devicePixelRatio || 1;
@@ -674,7 +674,7 @@ function MainCanvas({ project, placed, pps, left, width, height }: { project: Pr
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(x0, top, w, h, 10);
-      ctx.fillStyle = "#1a1818";
+      ctx.fillStyle = "#dde0e6";
       ctx.fill();
       ctx.clip();
       // Thumbnails inset in the card
@@ -684,7 +684,7 @@ function MainCanvas({ project, placed, pps, left, width, height }: { project: Pr
       ctx.beginPath();
       ctx.roundRect(x0 + inset, top + inset, Math.max(1, w - inset * 2), h - inset * 2, 7);
       ctx.clip();
-      ctx.fillStyle = "#0a0909";
+      ctx.fillStyle = "#eef0f3";
       ctx.fillRect(x0, top, w, h);
       if (fs && img?.complete && img.naturalWidth) {
         const tileW = img.naturalWidth / fs.count;
