@@ -40,6 +40,9 @@ export interface RenderOptions {
   audioOnly?: boolean;
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
+  /** A full-frame video with alpha (e.g. subtle's caption layer, ProRes 4444) composited on top in the same encode.
+   *  Its time 0 is the start of this render. */
+  overlay?: string;
   /** Render a modified copy of the project (e.g. captions off for a subtle finishing pass). The store is not changed. */
   transform?: (project: Project) => Project;
 }
@@ -70,7 +73,7 @@ type GraphMode =
   /** Everything in one pass: video + mastered audio (or a still / audio only). */
   | { kind: "full"; out: string }
   /** One slice of a long render: finished video (no audio) + the raw main-track audio, mastered later. */
-  | { kind: "chunk"; videoOut: string | null; audioOut: string };
+  | { kind: "chunk"; videoOut: string | null; audioOut: string; /** Where this slice starts in the whole render. */ offset: number };
 
 /** Builds and runs one ffmpeg filter graph for `plan`. */
 async function renderGraph(store: ProjectStore, project: Project, plan: RenderPlan, opts: RenderOptions, mode: GraphMode, workDir: string, onProgress?: (f: number) => void): Promise<void> {
@@ -233,6 +236,14 @@ async function renderGraph(store: ProjectStore, project: Project, plan: RenderPl
       graph.push(`[${video}][caps]overlay=0:0:eof_action=pass:format=auto[vcap]`);
       video = "vcap";
     }
+    // --- External overlay (subtle captions): last, on top of everything, in this same encode --------
+    if (opts.overlay && existsSync(opts.overlay)) {
+      const offset = mode.kind === "chunk" ? mode.offset : 0;
+      const index = addInput(["-ss", offset.toFixed(3), "-t", plan.duration.toFixed(3), "-i", opts.overlay]);
+      graph.push(`[${index}:v]setpts=PTS-STARTPTS,fps=${fps},scale=${W}:${H},format=yuva420p[xov]`);
+      graph.push(`[${video}][xov]overlay=0:0:eof_action=pass:format=auto[vxov]`);
+      video = "vxov";
+    }
     graph.push(`[${video}]format=yuv420p[vout]`);
   } else {
     graph.push(`[${video}]nullsink`);
@@ -390,7 +401,7 @@ async function renderChunked(store: ProjectStore, project: Project, transcripts:
           .filter((pg) => pg.end > r.start && pg.start < r.end)
           .map((pg) => ({ start: pg.start - r.start, end: pg.end - r.start, words: pg.words.map((w) => ({ ...w, start: w.start - r.start, end: w.end - r.start })) }));
         sub.duration = r.end - r.start;
-        await renderGraph(store, project, sub, opts, { kind: "chunk", videoOut: video, audioOut: audio }, workDir, (f) => {
+        await renderGraph(store, project, sub, opts, { kind: "chunk", videoOut: video, audioOut: audio, offset: r.start }, workDir, (f) => {
           done[i] = f * (r.end - r.start);
           report();
         });

@@ -13,7 +13,7 @@ import { analyzeMedia, importMedia } from "../../core/media.js";
 import { ProjectStore } from "../../core/project.js";
 import { render } from "../../core/render.js";
 import { timelineDuration, timelineWords, uid } from "../../core/shared/timeline.js";
-import { captionFile } from "../captions/index.js";
+import { captionFile, captionOverlay, needsTwoPass } from "../captions/index.js";
 import { ModuleError, type ModuleContext, type StudioModule } from "../types.js";
 import { activeFinder, findMoments, type FinderId } from "./find.js";
 import { editOps, LOOKS, PACING, type PacingId } from "./styles.js";
@@ -290,17 +290,35 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
       const ops = editOps({ pacing: req.pacing ?? look.pacing, look, aspect: req.aspect ?? "9:16", hook: c.hook });
       await store.edit([{ op: "trim_clip", id: clipId, in: Math.min(pad, c.start - a), out: Math.min(dur, c.end - a) }, ...ops], "agent", `Look: ${look.name}`);
 
-      await setClip({}, "rendering", 0.7);
-      const out = join(cdir, "clip.mp4");
-      await render(store, { out, quality: "standard" });
-      let video = out;
-      if (captionStyle) {
-        await setClip({}, `captions (${captionStyle})`, 0.85);
+      let video = join(cdir, "clip.mp4");
+      const words = async () => {
         const { transcripts } = await store.context();
+        return timelineWords(await store.load(), transcripts).map((w) => ({ text: w.word.text.trim(), start: w.start, end: w.end }));
+      };
+      if (!captionStyle) {
+        await setClip({}, "rendering", 0.7);
+        await render(store, { out: video, quality: "standard" });
+      } else if (!(await needsTwoPass(captionStyle))) {
+        // One encode: subtle reads a quick half-size draft, draws only its caption layer, and our final
+        // render burns that layer in. No second full-quality encode.
+        await setClip({}, "reading the frames", 0.62);
         const p = await store.load();
-        const words = timelineWords(p, transcripts).map((w) => ({ text: w.word.text.trim(), start: w.start, end: w.end }));
+        const draft = join(cdir, "draft.mp4");
+        await render(store, { out: draft, quality: "draft", scale: 0.5 });
+        await setClip({}, `captions (${captionStyle})`, 0.7);
+        const { overlay } = await captionOverlay({ draft, width: p.settings.width, height: p.settings.height, style: captionStyle, words: await words(), work: join(cdir, "subtle") });
+        await setClip({}, "rendering", 0.86);
         video = join(cdir, "clip.captioned.mp4");
-        await captionFile({ input: out, output: video, style: captionStyle, words, work: join(cdir, "subtle") });
+        await render(store, { out: video, quality: "standard", overlay });
+        await rm(draft, { force: true });
+      } else {
+        // Styles with extra layers (behind the speaker, frosted glass) keep subtle's own composite.
+        await setClip({}, "rendering", 0.7);
+        const base = join(cdir, "clip.mp4");
+        await render(store, { out: base, quality: "standard" });
+        await setClip({}, `captions (${captionStyle})`, 0.85);
+        video = join(cdir, "clip.captioned.mp4");
+        await captionFile({ input: base, output: video, style: captionStyle, words: await words(), work: join(cdir, "subtle") });
       }
       const thumb = join(cdir, "thumb.jpg");
       await ffmpeg(["-y", "-v", "error", "-ss", "0.8", "-i", video, "-frames:v", "1", "-vf", "scale=360:-2", thumb]);

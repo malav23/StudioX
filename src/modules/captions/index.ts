@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { platform } from "node:os";
 import { z } from "zod";
 import { ENGINES_DIR, lastJson, runEngine } from "../../core/engines.js";
-import { probe } from "../../core/ffmpeg.js";
+import { probe, run } from "../../core/ffmpeg.js";
 import { ProjectStore } from "../../core/project.js";
 import { transcribe } from "../../core/transcribe.js";
 import { jobs } from "../../core/jobs.js";
@@ -206,6 +206,67 @@ export async function captionFile(o: CaptionFileOptions): Promise<{ output: stri
   } finally {
     if (tick) clearInterval(tick);
   }
+}
+
+// ---------------------------------------------------------------- one pass
+
+/** Styles that need extra layers (a person matte, a blurred backdrop, per-shot subject data) can't be a single overlay. */
+export async function needsTwoPass(styleName: string): Promise<boolean> {
+  const [name] = styleName.split(":");
+  const st = JSON.parse(await readFile(join(STYLES_DIR, `${name}.json`), "utf8"));
+  return !!(st.behind?.enabled || st.subject || st.backdropBlur || st.recipe?.plate?.backdropBlur || Object.values(st.variants ?? {}).some((v: any) => v?.backdropBlur));
+}
+
+/**
+ * Captions for a single-encode render. subtle analyses a quick draft of the edit (cuts, grouping, placement,
+ * legibility, palette) and stops; then its renderer draws only the transparent caption layer at full size.
+ * The caller burns that layer in during its one final render (RenderOptions.overlay).
+ */
+export async function captionOverlay(o: {
+  draft: string;
+  width: number;
+  height: number;
+  style: string;
+  words: { text: string; start: number; end: number }[];
+  work: string;
+  emphasis?: "auto" | "numbers" | "off";
+  emphasisWords?: string;
+  placement?: "auto" | "off";
+}): Promise<{ overlay: string; captions: string; highlighted: unknown }> {
+  await mkdir(o.work, { recursive: true });
+  const info = await probe(o.draft);
+  const wordsFile = join(o.work, "studiox-words.json");
+  await writeFile(
+    wordsFile,
+    JSON.stringify({
+      version: 1,
+      source: { sha256: basename(o.draft), durationMs: Math.round(info.duration * 1000), fps: info.fps || 30, width: info.width, height: info.height },
+      language: "en",
+      model: "studiox",
+      words: o.words.map((w) => ({ text: w.text, startMs: Math.round(w.start * 1000), endMs: Math.round(w.end * 1000), prob: 1 })),
+    }),
+  );
+  const args = [o.draft, "--words", wordsFile, "--style", o.style, "--work", o.work, "--stop-after", "group"];
+  if (o.emphasis) args.push("--emphasis", o.emphasis);
+  if (o.emphasisWords?.trim()) args.push("--emphasis-words", o.emphasisWords.trim());
+  if (o.placement) args.push("--placement", o.placement);
+  const r = lastJson(await runEngine("subtle", "subtle.py", args, { cwd: o.work }));
+
+  // The draft is small; sizes in captions are % of the frame, so only the canvas size changes.
+  const capFile = join(o.work, "captions.json");
+  const cap = JSON.parse(await readFile(capFile, "utf8"));
+  cap.video = { ...cap.video, width: o.width, height: o.height };
+  await writeFile(capFile, JSON.stringify(cap));
+
+  const [name] = o.style.split(":");
+  const stylePath = existsSync(join(o.work, "style.json")) ? join(o.work, "style.json") : join(STYLES_DIR, `${name}.json`);
+  const overlay = join(o.work, "overlay.mov");
+  const template = join(ENGINES_DIR, "subtle", "template");
+  if (!existsSync(join(template, "node_modules"))) await run("npm", ["ci", "--no-audit", "--no-fund"], { cwd: template });
+  await run("node", [join(ENGINES_DIR, "subtle", "template", "render.mjs"), "--captions", capFile, "--style", stylePath, "--layer", "all", "--out", overlay], {
+    cwd: join(ENGINES_DIR, "subtle", "template"),
+  });
+  return { overlay, captions: capFile, highlighted: r.highlighted ?? null };
 }
 
 export interface CaptionJob {
