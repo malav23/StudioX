@@ -30,8 +30,13 @@ export function StudioApp() {
       history.replaceState(null, "", `#${d.page}`);
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
+    const hash = () => setP(location.hash === "#captions" ? "captions" : "clips");
     window.addEventListener("studiox:page", go);
-    return () => window.removeEventListener("studiox:page", go);
+    window.addEventListener("hashchange", hash);
+    return () => {
+      window.removeEventListener("studiox:page", go);
+      window.removeEventListener("hashchange", hash);
+    };
   }, []);
 
   return (
