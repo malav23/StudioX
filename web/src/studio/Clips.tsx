@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mod } from "../api";
 import { Icon } from "../components/Icon";
 import { toast, useStore } from "../store";
-import { bump, Eyebrow, fmt, setPage } from "./App";
+import { bump, fmt, setPage, useDismiss } from "./App";
 
 interface Look {
   id: string;
@@ -25,6 +25,7 @@ interface Options {
 interface CaptionStyle {
   name: string;
   label: string;
+  description: string;
   still: string | null;
   group: string;
 }
@@ -56,7 +57,7 @@ interface Clip {
 interface Run {
   id: string;
   createdAt: string;
-  request: { mode: "link" | "topic"; url?: string; topic?: string; objective?: string; count: number; length: string; look?: string; pacing?: string; captions?: string; style?: string; captionStyle?: string | null };
+  request: { mode: "link" | "topic"; url?: string; topic?: string; objective?: string; count: number; length: string; look?: string; pacing?: string; captions?: string; style?: string };
   status: "running" | "done" | "error";
   stage: string;
   progress: number;
@@ -66,28 +67,17 @@ interface Run {
   clips: Clip[];
 }
 
-const FINDER_NOTE: Record<Options["finder"], string> = {
-  api: "Moments picked by your clipping API",
-  claude: "Moments picked by Claude",
-  local: "Moments picked by the built-in scorer",
-};
+const isLink = (s: string) => /^https?:\/\/\S+$/i.test(s.trim()) || /^(www\.)?(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|x\.com|twitter\.com|vimeo\.com)\//i.test(s.trim());
+const asUrl = (s: string) => (/^https?:\/\//i.test(s.trim()) ? s.trim() : `https://${s.trim()}`);
+
+const clipFile = (run: Run, c: Clip, f?: string) => (f ? `/api/m/clips/file/${run.id}/${c.id}/${f.split("/").pop()}` : null);
 
 export function ClipsPage() {
   const tick = useStore((s) => s.moduleTick);
   const [opts, setOpts] = useState<Options | null>(null);
   const [capStyles, setCapStyles] = useState<CaptionStyle[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
-  const [mode, setMode] = useState<"link" | "topic">("link");
-  const [url, setUrl] = useState("");
-  const [topic, setTopic] = useState("");
-  const [objective, setObjective] = useState("");
-  const [count, setCount] = useState(3);
-  const [length, setLength] = useState("medium");
-  const [lookId, setLookId] = useState("punchy");
-  const [pacing, setPacing] = useState<string | null>(null);
-  const [captions, setCaptions] = useState<string | null>(null);
-  const [customize, setCustomize] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {
     mod.get<Options>("clips", "/options").then(setOpts).catch((e) => toast(e.message, "error"));
@@ -100,257 +90,361 @@ export function ClipsPage() {
     mod.get<Run[]>("clips", "/runs").then(setRuns).catch(() => {});
   }, [tick]);
 
-  const look = opts?.looks.find((l) => l.id === lookId);
-  // What will actually be used: the look, unless customized.
-  const usePacing = pacing ?? look?.pacing ?? "natural";
-  const useCaptions = captions ?? look?.captions ?? "none";
-  const custom = (pacing !== null && pacing !== look?.pacing) || (captions !== null && captions !== (look?.captions ?? "none"));
-  const stillOf = (name: string | null) => capStyles.find((c) => c.name === name)?.still ?? null;
-  const labelOf = (name: string | null) => (!name || name === "none" ? "No captions" : (capStyles.find((c) => c.name === name)?.label ?? name));
-  const pacingName = opts?.pacing.find((p) => p.id === usePacing)?.name ?? usePacing;
+  const run = runs.find((r) => r.id === selected) ?? null;
 
-  // Bring the chosen caption style into view in the strip when Customize opens or the look changes.
-  useEffect(() => {
-    if (!customize) return;
-    requestAnimationFrame(() => document.querySelector(".sx-capopt.on")?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" }));
-  }, [customize, lookId]);
+  return (
+    <div className="sx-work">
+      <History runs={runs} selected={selected} onSelect={setSelected} />
+      <main className="sx-canvas">
+        {run ? (
+          <RunView run={run} onNew={() => setSelected(null)} />
+        ) : (
+          opts && <Composer opts={opts} capStyles={capStyles} onStarted={(id) => setSelected(id)} recent={runs} />
+        )}
+      </main>
+    </div>
+  );
+}
 
-  const pickLook = (id: string) => {
-    setLookId(id);
-    setPacing(null);
-    setCaptions(null);
-  };
+// ---------------------------------------------------------------- history
 
-  const ready = mode === "link" ? /^https?:\/\/\S+$/.test(url.trim()) : !!topic.trim();
+function History({ runs, selected, onSelect }: { runs: Run[]; selected: string | null; onSelect: (id: string | null) => void }) {
+  return (
+    <aside className="sx-side" aria-label="History">
+      <button className={`sx-new ${selected === null ? "on" : ""}`} onClick={() => onSelect(null)}>
+        <Icon name="plus" size={15} />
+        New clips
+      </button>
+      <p className="sx-side-label mono">HISTORY</p>
+      {!runs.length && <p className="sx-side-empty">Your clip runs will be listed here.</p>}
+      <ul className="sx-hist">
+        {runs.map((r) => {
+          const done = r.clips.filter((c) => c.status === "done");
+          const thumb = done[0] ? clipFile(r, done[0], done[0].thumb) : (r.sources[0]?.thumbnail ?? null);
+          const title = r.request.mode === "link" ? (r.sources[0]?.title ?? r.request.url) : r.request.topic;
+          return (
+            <li key={r.id}>
+              <button className={`sx-hist-item ${selected === r.id ? "on" : ""}`} onClick={() => onSelect(r.id)}>
+                <span className="sx-hist-thumb">{thumb ? <img src={thumb} alt="" referrerPolicy="no-referrer" /> : <Icon name={r.request.mode === "link" ? "film" : "search"} size={14} />}</span>
+                <span className="sx-hist-main">
+                  <span className="sx-hist-title">{title}</span>
+                  <span className="sx-hist-meta mono">
+                    {r.status === "running" ? (
+                      <>
+                        <span className="rec" /> {Math.round(r.progress * 100)}%
+                      </>
+                    ) : r.status === "error" && !done.length ? (
+                      <span className="sx-bad">FAILED</span>
+                    ) : (
+                      `${done.length} CLIP${done.length === 1 ? "" : "S"}${r.request.look ?? r.request.style ? ` · ${(r.request.look ?? r.request.style)!.toUpperCase()}` : ""}`
+                    )}
+                  </span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </aside>
+  );
+}
+
+// ---------------------------------------------------------------- composer
+
+function Composer({ opts, capStyles, onStarted, recent }: { opts: Options; capStyles: CaptionStyle[]; onStarted: (id: string) => void; recent: Run[] }) {
+  const [text, setText] = useState("");
+  const [goal, setGoal] = useState("");
+  const [count, setCount] = useState(3);
+  const [length, setLength] = useState("medium");
+  const [lookId, setLookId] = useState("clean");
+  const [pacing, setPacing] = useState<string | null>(null);
+  const [captions, setCaptions] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const link = isLink(text);
+  const topic = !!text.trim() && !link;
+
+  const look = opts.looks.find((l) => l.id === lookId)!;
+  const usePacing = pacing ?? look.pacing;
+  const useCaptions = captions ?? look.captions ?? "none";
+  const custom = (pacing !== null && pacing !== look.pacing) || (captions !== null && captions !== (look.captions ?? "none"));
+
   const go = async () => {
-    if (!ready) return;
+    if (!text.trim() || busy) return;
     setBusy(true);
     try {
-      await mod.post("clips", "/runs", { mode, url: url.trim(), topic: topic.trim(), objective: objective.trim(), count, length, look: lookId, pacing: usePacing, captions: useCaptions });
-      setUrl("");
+      const r = await mod.post<Run>("clips", "/runs", {
+        mode: link ? "link" : "topic",
+        url: link ? asUrl(text) : undefined,
+        topic: topic ? text.trim() : undefined,
+        objective: topic ? goal.trim() : undefined,
+        count,
+        length,
+        look: lookId,
+        pacing: usePacing,
+        captions: useCaptions,
+      });
       bump();
-      document.getElementById("runs")?.scrollIntoView({ behavior: "smooth" });
+      onStarted(r.id);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
       setBusy(false);
     }
   };
-  const lengthLabel = opts?.lengths.find((l) => l.id === length)?.label ?? "";
+
+  const latest = recent.flatMap((r) => r.clips.filter((c) => c.status === "done").map((c) => ({ r, c }))).slice(0, 8);
 
   return (
-    <>
-      <section className="sx-hero compact">
-        <Eyebrow>CLIPPING</Eyebrow>
-        <h1 className="sx-h1">
-          Long videos in.
-          <br />
-          Short clips out.
-        </h1>
-        <p className="sx-lede">Three steps: where the clips come from, how they look, how many you want.</p>
-      </section>
+    <div className="sx-compose-wrap">
+      <div className="sx-compose-head">
+        <h1>What should we clip?</h1>
+        <p>Paste a video link, or type a topic and we'll find the moments on YouTube.</p>
+      </div>
 
       <form
-        className="sx-steps"
+        className={`sx-composer ${link ? "is-link" : topic ? "is-topic" : ""}`}
         onSubmit={(e) => {
           e.preventDefault();
           void go();
         }}
       >
-        {/* 01 SOURCE */}
-        <section className="sx-step">
-          <header className="sx-step-head">
-            <span className="sx-step-n mono">01</span>
-            <h2>Source</h2>
-            <div className="sx-switch inline" role="tablist" aria-label="Source">
-              <button type="button" role="tab" aria-selected={mode === "link"} className={mode === "link" ? "on" : ""} onClick={() => setMode("link")}>
-                <Icon name="film" size={14} /> A video link
-              </button>
-              <button type="button" role="tab" aria-selected={mode === "topic"} className={mode === "topic" ? "on" : ""} onClick={() => setMode("topic")}>
-                <Icon name="search" size={14} /> A topic to search
-              </button>
-            </div>
-          </header>
-          {mode === "link" ? (
-            <label className="sx-field big">
-              <span className="sx-label mono">VIDEO LINK</span>
-              <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" autoFocus inputMode="url" />
-            </label>
-          ) : (
-            <div className="sx-row2">
-              <label className="sx-field big">
-                <span className="sx-label mono">TOPIC</span>
-                <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="salary negotiation" autoFocus />
-              </label>
-              <label className="sx-field big">
-                <span className="sx-label mono">OBJECTIVE</span>
-                <input value={objective} onChange={(e) => setObjective(e.target.value)} placeholder="tactics freshers can use in an interview" />
-              </label>
-            </div>
-          )}
-          {mode === "topic" && <p className="sx-hint">We search YouTube, read the top results' transcripts and pick the best moments across them. Only the clipped seconds are downloaded.</p>}
-        </section>
-
-        {/* 02 LOOK */}
-        <section className="sx-step">
-          <header className="sx-step-head">
-            <span className="sx-step-n mono">02</span>
-            <h2>Look</h2>
-            <span className="sx-step-note">How each clip is cut and captioned</span>
-          </header>
-          <div className="sx-looks" role="radiogroup" aria-label="Look">
-            {opts?.looks.map((l) => {
-              const still = stillOf(l.captions);
-              const on = lookId === l.id;
-              return (
-                <button type="button" key={l.id} role="radio" aria-checked={on} className={`sx-look ${on ? "on" : ""}`} onClick={() => pickLook(l.id)}>
-                  <span className="sx-look-frame">
-                    {still ? <img src={still} alt="" loading="lazy" /> : <span className="sx-look-none mono">NO CAPTIONS</span>}
-                    {on && (
-                      <span className="sx-look-check" aria-hidden>
-                        <Icon name="check" size={13} />
-                      </span>
-                    )}
-                  </span>
-                  <span className="sx-look-name">{l.name}</span>
-                  <span className="sx-look-for">{l.forWhat}</span>
-                  <span className="sx-look-meta mono">
-                    {opts.pacing.find((p) => p.id === l.pacing)?.name.toUpperCase()} CUTS{l.captions ? ` · ${labelOf(l.captions).toUpperCase()}` : ""}
-                  </span>
-                </button>
-              );
-            })}
+        <div className="sx-composer-input">
+          <span className="sx-mode-badge mono">{link ? "LINK" : topic ? "TOPIC" : "AUTO"}</span>
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="youtube.com/watch?v=…  or  salary negotiation for freshers"
+            aria-label="Video link or topic"
+            autoFocus
+          />
+        </div>
+        {topic && (
+          <div className="sx-composer-goal">
+            <span className="mono">GOAL</span>
+            <input value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should the clips achieve? (optional) e.g. tactics to use in an interview" aria-label="Goal" />
           </div>
-
-          <button type="button" className={`sx-disclose ${customize ? "open" : ""}`} onClick={() => setCustomize((c) => !c)} aria-expanded={customize}>
-            <Icon name="sliders" size={14} />
-            Customize pacing and captions
-            {custom && <span className="sx-tag mono">CUSTOM</span>}
-            <Icon name="nextTri" size={10} />
-          </button>
-
-          {customize && opts && (
-            <div className="sx-custom">
-              <div>
-                <span className="sx-label mono">PACING</span>
-                <div className="sx-pace" role="radiogroup" aria-label="Pacing">
-                  {opts.pacing.map((p) => (
-                    <button type="button" key={p.id} role="radio" aria-checked={usePacing === p.id} className={usePacing === p.id ? "on" : ""} onClick={() => setPacing(p.id)}>
-                      <b>{p.name}</b>
-                      <span>{p.detail}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <span className="sx-label mono">CAPTIONS</span>
-                <div className="sx-capstrip" role="radiogroup" aria-label="Captions">
-                  <button type="button" role="radio" aria-checked={useCaptions === "none"} className={`sx-capopt ${useCaptions === "none" ? "on" : ""}`} onClick={() => setCaptions("none")}>
-                    <span className="sx-capopt-img none mono">NONE</span>
-                    <span>None</span>
+        )}
+        <div className="sx-chips">
+          <LookChip opts={opts} capStyles={capStyles} look={look} usePacing={usePacing} useCaptions={useCaptions} custom={custom} onLook={(id) => (setLookId(id), setPacing(null), setCaptions(null))} onPacing={setPacing} onCaptions={setCaptions} />
+          <Chip label={`${count} clip${count === 1 ? "" : "s"}`} icon="layers">
+            {(close) => (
+              <div className="sx-menu">
+                {[1, 2, 3, 5, 8, 10].map((n) => (
+                  <button type="button" key={n} className={count === n ? "on" : ""} onClick={() => (setCount(n), close())}>
+                    {n} clip{n === 1 ? "" : "s"}
                   </button>
-                  {capStyles.map((c) => (
-                    <button type="button" key={c.name} role="radio" aria-checked={useCaptions === c.name} className={`sx-capopt ${useCaptions === c.name ? "on" : ""}`} onClick={() => setCaptions(c.name)}>
-                      <span className="sx-capopt-img">{c.still ? <img src={c.still} alt="" loading="lazy" /> : null}</span>
-                      <span>{c.label}</span>
-                    </button>
-                  ))}
-                </div>
+                ))}
               </div>
-            </div>
-          )}
-        </section>
+            )}
+          </Chip>
+          <Chip label={opts.lengths.find((l) => l.id === length)?.label ?? ""} icon="history">
+            {(close) => (
+              <div className="sx-menu">
+                {opts.lengths.map((l) => (
+                  <button type="button" key={l.id} className={length === l.id ? "on" : ""} onClick={() => (setLength(l.id), close())}>
+                    {l.label} <span className="mono sx-dim">{l.id}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Chip>
+          <span className="sx-chip-static mono">9:16</span>
+          <button className="sx-go" disabled={!text.trim() || busy} aria-label="Make clips">
+            {busy ? <span className="sx-spin sm" /> : <Icon name="arrowUp" size={17} />}
+          </button>
+        </div>
+      </form>
+      <p className="sx-compose-foot mono">
+        {opts.finder === "local" ? "MOMENTS: BUILT-IN SCORER" : opts.finder === "claude" ? "MOMENTS: CLAUDE" : "MOMENTS: YOUR API"} · ONLY THE CLIPPED SECONDS ARE DOWNLOADED
+      </p>
 
-        {/* 03 OUTPUT */}
-        <section className="sx-step">
-          <header className="sx-step-head">
-            <span className="sx-step-n mono">03</span>
-            <h2>Output</h2>
-          </header>
-          <div className="sx-controls">
-            <div className="sx-ctl">
-              <span className="sx-label mono">HOW MANY</span>
-              <div className="sx-stepper">
-                <button type="button" onClick={() => setCount((c) => Math.max(1, c - 1))} aria-label="Fewer clips">
-                  −
-                </button>
-                <span className="mono">{String(count).padStart(2, "0")}</span>
-                <button type="button" onClick={() => setCount((c) => Math.min(10, c + 1))} aria-label="More clips">
-                  +
-                </button>
-              </div>
+      {!!latest.length && (
+        <section className="sx-recent">
+          <p className="sx-side-label mono">RECENT CLIPS</p>
+          <div className="sx-recent-row">
+            {latest.map(({ r, c }) => (
+              <a key={c.id} className="sx-recent-item" href={clipFile(r, c, c.video) ?? undefined} target="_blank" rel="noreferrer" title={c.title}>
+                <img src={clipFile(r, c, c.thumb) ?? ""} alt="" />
+                <span>{c.title}</span>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** A chip that opens a small popover. */
+function Chip({ label, icon, children, wide }: { label: React.ReactNode; icon: string; children: (close: () => void) => React.ReactNode; wide?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, close, ref);
+  return (
+    <div className="sx-chipwrap" ref={ref}>
+      <button type="button" className={`sx-chipbtn ${open ? "open" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <Icon name={icon} size={13} />
+        {label}
+        <Icon name="nextTri" size={8} />
+      </button>
+      {open && <div className={`sx-pop ${wide ? "wide" : ""}`}>{children(close)}</div>}
+    </div>
+  );
+}
+
+function LookChip(p: {
+  opts: Options;
+  capStyles: CaptionStyle[];
+  look: Look;
+  usePacing: string;
+  useCaptions: string;
+  custom: boolean;
+  onLook: (id: string) => void;
+  onPacing: (id: string) => void;
+  onCaptions: (id: string) => void;
+}) {
+  const { opts, capStyles, look, usePacing, useCaptions, custom } = p;
+  const [hover, setHover] = useState<string | null>(null);
+  const shownLook = opts.looks.find((l) => l.id === hover) ?? look;
+  const shownCaptions = hover ? (shownLook.captions ?? "none") : useCaptions;
+  const style = capStyles.find((c) => c.name === shownCaptions);
+  const current = capStyles.find((c) => c.name === useCaptions);
+  const pacingName = (id: string) => opts.pacing.find((x) => x.id === id)?.name ?? id;
+  return (
+    <Chip
+      wide
+      icon="captions"
+      label={
+        <>
+          <span className="sx-chip-swatch">{current?.still && <img src={current.still} alt="" />}</span>
+          {custom ? "Custom look" : look.name}
+        </>
+      }
+    >
+      {() => (
+        <div className="sx-lookpanel">
+          <div className="sx-looklist" role="radiogroup" aria-label="Look" onMouseLeave={() => setHover(null)}>
+            {opts.looks.map((l) => (
+              <button
+                type="button"
+                key={l.id}
+                role="radio"
+                aria-checked={l.id === look.id}
+                className={l.id === look.id ? "on" : ""}
+                onMouseEnter={() => setHover(l.id)}
+                onFocus={() => setHover(l.id)}
+                onClick={() => p.onLook(l.id)}
+              >
+                <span className="sx-looklist-name">{l.name}</span>
+                <span className="sx-looklist-for">{l.forWhat}</span>
+                {l.id === look.id && <Icon name="check" size={13} />}
+              </button>
+            ))}
+          </div>
+          <div className="sx-lookprev">
+            <div className="sx-phone">
+              {style?.still ? <img src={style.still} alt="" /> : <span className="mono">NO CAPTIONS</span>}
+              <span className="sx-phone-tag mono">PREVIEW</span>
             </div>
-            <div className="sx-ctl">
-              <span className="sx-label mono">LENGTH EACH</span>
-              <div className="sx-pills">
-                {opts?.lengths.map((l) => (
-                  <button type="button" key={l.id} className={length === l.id ? "on" : ""} onClick={() => setLength(l.id)}>
-                    {l.label}
+            <p className="sx-lookprev-name">{hover ? shownLook.name : custom ? "Custom" : look.name}</p>
+            <p className="sx-lookprev-meta mono">
+              {pacingName(hover ? shownLook.pacing : usePacing).toUpperCase()} CUTS · {(style?.label ?? "No").toUpperCase()} CAPTIONS
+            </p>
+            {style?.description && <p className="sx-lookprev-desc">{style.description}</p>}
+          </div>
+          <div className="sx-lookfoot">
+            <div>
+              <span className="mono sx-dim">PACING</span>
+              <div className="sx-seg">
+                {opts.pacing.map((x) => (
+                  <button type="button" key={x.id} className={usePacing === x.id ? "on" : ""} onClick={() => p.onPacing(x.id)} title={x.detail}>
+                    {x.name}
                   </button>
                 ))}
               </div>
             </div>
+            <div>
+              <span className="mono sx-dim">CAPTIONS</span>
+              <select value={useCaptions} onChange={(e) => p.onCaptions(e.target.value)} aria-label="Caption style">
+                <option value="none">None</option>
+                {capStyles.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div className="sx-submit">
-            <p className="sx-summary">
-              <b>
-                {count} clip{count === 1 ? "" : "s"}
-              </b>{" "}
-              of {lengthLabel}, vertical · <b>{custom ? "Custom" : look?.name}</b>: {pacingName.toLowerCase()} cuts, {labelOf(useCaptions).toLowerCase()} captions
-              <span className="mono sx-dim">{opts ? FINDER_NOTE[opts.finder] : ""}</span>
-            </p>
-            <button className="sx-btn primary" disabled={!ready || busy}>
-              {mode === "link" ? "Make clips" : "Find and make clips"}
-              <Icon name="nextTri" size={11} />
-            </button>
-          </div>
-        </section>
-      </form>
-
-      <section className="sx-section" id="runs">
-        <Eyebrow>YOUR CLIPS</Eyebrow>
-        {!runs.length ? <p className="sx-empty">Nothing yet. Your clips appear here one by one as they're made.</p> : runs.map((r) => <RunReel key={r.id} run={r} />)}
-      </section>
-    </>
+        </div>
+      )}
+    </Chip>
   );
 }
 
-function RunReel({ run }: { run: Run }) {
+// ---------------------------------------------------------------- run view
+
+const PHASES = [
+  { label: "Find sources", until: 0.08 },
+  { label: "Read transcripts", until: 0.28 },
+  { label: "Pick moments", until: 0.32 },
+  { label: "Make clips", until: 1 },
+];
+
+function RunView({ run, onNew }: { run: Run; onNew: () => void }) {
   const title = run.request.mode === "link" ? (run.sources[0]?.title ?? run.request.url) : run.request.topic;
+  const done = run.clips.filter((c) => c.status === "done").length;
+  const phase = run.status === "running" ? PHASES.findIndex((p) => run.progress <= p.until) : run.status === "done" ? PHASES.length : PHASES.findIndex((p) => run.progress <= p.until);
   const sourceOf = useMemo(() => Object.fromEntries(run.sources.map((s) => [s.id, s])), [run.sources]);
   const remove = async () => {
     try {
       await mod.del("clips", `/runs/${run.id}`);
       bump();
+      onNew();
     } catch (e) {
       toast((e as Error).message, "error");
     }
   };
+
   return (
-    <article className={`sx-reel ${run.status}`}>
-      <header className="sx-reel-head">
-        <span className="sx-tag mono">{run.request.mode === "link" ? "LINK" : "TOPIC"}</span>
-        <span className="mono sx-ref">{run.id.toUpperCase().replace("RUN", "RUN-")}</span>
-        <span className="sx-reel-title">{title}</span>
-        <span className="mono sx-dim">
-          {run.request.count} × {run.request.length} · {run.request.look ?? run.request.style}
-          {run.request.captions && run.request.captions !== "none" ? ` · ${run.request.captions}` : ""}
-        </span>
+    <div className="sx-run">
+      <header className="sx-run-head">
+        <div>
+          <p className="mono sx-dim">
+            {run.request.mode === "link" ? "FROM A LINK" : "FROM A TOPIC"} · {new Date(run.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }).toUpperCase()}
+          </p>
+          <h1>{title}</h1>
+          {run.request.objective && <p className="sx-run-goal">Goal: {run.request.objective}</p>}
+          <p className="sx-run-meta mono">
+            {run.request.count} × {run.request.length} · {(run.request.look ?? run.request.style ?? "").toUpperCase()}
+            {run.request.pacing ? ` · ${run.request.pacing.toUpperCase()} CUTS` : ""}
+            {run.request.captions && run.request.captions !== "none" ? ` · ${run.request.captions.toUpperCase()} CAPTIONS` : ""}
+          </p>
+        </div>
         {run.status !== "running" && (
-          <button className="sx-icon" onClick={remove} title="Delete these clips" aria-label="Delete these clips">
-            <Icon name="trash" size={13} />
+          <button className="sx-icon" onClick={remove} title="Delete this run" aria-label="Delete this run">
+            <Icon name="trash" size={15} />
           </button>
         )}
       </header>
 
-      {run.status === "running" && (
-        <div className="sx-progress">
-          <div className="sx-bar">
-            <i style={{ width: `${Math.round(run.progress * 100)}%` }} />
-          </div>
-          <span className="mono">{run.stage}</span>
-        </div>
-      )}
+      <ol className="sx-pipe" aria-label="Progress">
+        {PHASES.map((p, i) => {
+          const state = run.status === "error" && i === phase ? "bad" : i < phase ? "done" : i === phase ? (run.status === "running" ? "now" : "todo") : "todo";
+          return (
+            <li key={p.label} className={state}>
+              <span className="sx-pipe-dot">{state === "done" ? <Icon name="check" size={11} /> : state === "now" ? <span className="rec" /> : state === "bad" ? "!" : i + 1}</span>
+              <span className="sx-pipe-label">{p.label}</span>
+              {p.label === "Make clips" && run.clips.length > 0 && (
+                <span className="mono sx-dim">
+                  {done}/{run.clips.length}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      {run.status === "running" && <p className="sx-run-stage mono">{run.stage}</p>}
       {run.status === "error" && <p className="sx-error">{run.error}</p>}
 
       {run.request.mode === "topic" && !!run.sources.length && (
@@ -369,58 +463,50 @@ function RunReel({ run }: { run: Run }) {
         </div>
       )}
 
-      {!!run.clips.length && (
-        <div className="sx-clips">
-          {run.clips.map((c, i) => (
-            <ClipCard key={c.id} run={run} clip={c} n={i + 1} source={sourceOf[c.sourceId]} />
-          ))}
-        </div>
-      )}
-    </article>
+      <div className="sx-clips">
+        {run.clips.map((c, i) => (
+          <ClipCard key={c.id} run={run} clip={c} n={i + 1} source={sourceOf[c.sourceId]} />
+        ))}
+        {run.status === "running" && !run.clips.length && Array.from({ length: Math.min(4, run.request.count) }, (_, k) => <div key={k} className="sx-clip ghost" aria-hidden />)}
+      </div>
+    </div>
   );
 }
 
 function ClipCard({ run, clip: c, n, source }: { run: Run; clip: Clip; n: number; source?: Source }) {
   const [hover, setHover] = useState(false);
-  const base = `/api/m/clips/file/${run.id}/${c.id}`;
-  const video = c.video ? `${base}/${c.video.split("/").pop()}` : null;
-  const thumb = c.thumb ? `${base}/${c.thumb.split("/").pop()}` : null;
+  const video = clipFile(run, c, c.video);
+  const thumb = clipFile(run, c, c.thumb);
   return (
     <div className={`sx-clip ${c.status}`} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div className="sx-clip-frame">
         {c.status === "done" && video ? (
-          hover ? (
-            <video src={video} autoPlay muted loop playsInline poster={thumb ?? undefined} />
-          ) : (
-            thumb && <img src={thumb} alt="" />
-          )
+          hover ? <video src={video} autoPlay muted loop playsInline poster={thumb ?? undefined} /> : thumb && <img src={thumb} alt="" />
         ) : (
           <div className="sx-clip-wait">
-            {c.status === "error" ? <span className="mono">FAILED</span> : c.status === "rendering" ? <span className="sx-spin" /> : <span className="mono">QUEUED</span>}
+            {c.status === "error" ? <span className="mono sx-bad">FAILED</span> : c.status === "rendering" ? <span className="sx-spin" /> : <span className="mono">QUEUED</span>}
             <span className="mono sx-dim">{c.status === "error" ? c.error : c.stage}</span>
           </div>
         )}
         <span className="sx-clip-n mono">{String(n).padStart(2, "0")}</span>
         {c.status === "done" && <span className="sx-clip-dur mono">{fmt(c.duration ?? c.end - c.start)}</span>}
       </div>
-      <div className="sx-clip-body">
-        <p className="sx-clip-title">{c.title}</p>
-        <p className="sx-clip-why">{c.reason}</p>
-        <p className="mono sx-dim sx-clip-src">
-          {source ? `${source.channel || "source"} · ` : ""}
-          {fmt(c.start)}–{fmt(c.end)}
-        </p>
-        {c.status === "done" && video && (
-          <div className="sx-clip-actions">
-            <a className="sx-btn sm" href={`${video}?download`}>
-              <Icon name="download" size={13} /> Download
-            </a>
-            <button className="sx-btn sm ghost" onClick={() => setPage("captions", { captionInput: { input: `clip:${run.id}/${c.id}/${c.video!.split("/").pop()}`, name: c.title, url: video } })}>
-              <Icon name="captions" size={13} /> Captions
-            </button>
-          </div>
-        )}
-      </div>
+      <p className="sx-clip-title">{c.title}</p>
+      <p className="sx-clip-why">{c.reason}</p>
+      <p className="mono sx-dim sx-clip-src">
+        {source ? `${source.channel || "source"} · ` : ""}
+        {fmt(c.start)}–{fmt(c.end)}
+      </p>
+      {c.status === "done" && video && (
+        <div className="sx-clip-actions">
+          <a className="sx-btn sm" href={`${video}?download`}>
+            <Icon name="download" size={13} /> Download
+          </a>
+          <button className="sx-btn sm ghost" onClick={() => setPage("captions", { captionInput: { input: `clip:${run.id}/${c.id}/${c.video!.split("/").pop()}`, name: c.title, url: video } })} title="Restyle captions">
+            <Icon name="captions" size={13} /> Restyle
+          </button>
+        </div>
+      )}
     </div>
   );
 }

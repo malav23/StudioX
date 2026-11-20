@@ -19,7 +19,6 @@ export function StudioApp() {
   const [page, setP] = useState<Page>(() => (location.hash === "#captions" ? "captions" : "clips"));
   const [captionInput, setCaptionInput] = useState<CaptionInput | null>(null);
   const toasts = useStore((s) => s.toasts);
-  const running = useStore((s) => Object.values(s.jobs).filter((j) => j.status === "running"));
   const connected = useStore((s) => s.connected);
 
   useEffect(() => {
@@ -28,7 +27,6 @@ export function StudioApp() {
       setP(d.page);
       if (d.captionInput) setCaptionInput(d.captionInput);
       history.replaceState(null, "", `#${d.page}`);
-      window.scrollTo({ top: 0, behavior: "smooth" });
     };
     const hash = () => setP(location.hash === "#captions" ? "captions" : "clips");
     window.addEventListener("studiox:page", go);
@@ -56,24 +54,10 @@ export function StudioApp() {
             Captions
           </button>
         </nav>
-        <div className="sx-status">
-          {running.length > 0 ? (
-            <span className="sx-live">
-              <span className="rec" /> {running[0].label}
-              <span className="mono">{Math.round(running[0].progress * 100)}%</span>
-            </span>
-          ) : (
-            <span className="sx-idle mono">{connected ? "READY" : "OFFLINE"}</span>
-          )}
-        </div>
+        <div className="sx-status mono">{connected ? <span className="sx-ok">● LOCAL</span> : <span className="sx-off">○ OFFLINE</span>}</div>
       </header>
 
-      <main className="sx-main">{page === "clips" ? <ClipsPage /> : <CaptionsPage preset={captionInput} onUsed={() => setCaptionInput(null)} />}</main>
-
-      <footer className="sx-foot mono">
-        <span>STUDIOX · LOCAL</span>
-        <span>Clipping with yt-dlp + Whisper · Captions by subtle</span>
-      </footer>
+      {page === "clips" ? <ClipsPage /> : <CaptionsPage preset={captionInput} onUsed={() => setCaptionInput(null)} />}
 
       <div className="sx-toasts" aria-live="polite">
         {toasts.map((t) => (
@@ -104,3 +88,18 @@ export function fmt(t: number) {
 }
 
 export const bump = () => store.set((s) => ({ moduleTick: s.moduleTick + 1 }));
+
+/** Close a popover on outside click / Escape. */
+export function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && close();
+    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open, close, ref]);
+}

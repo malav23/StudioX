@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { mod } from "../api";
 import { Icon } from "../components/Icon";
 import { toast, useStore } from "../store";
-import { bump, Eyebrow, type CaptionInput } from "./App";
+import { bump, type CaptionInput } from "./App";
 
 interface Style {
   name: string;
@@ -30,11 +30,11 @@ interface Run {
 }
 
 type Filter = "all" | "speech" | "behind" | "music";
-const FILTERS: { id: Filter; label: string; icon: string }[] = [
-  { id: "all", label: "All styles", icon: "captions" },
-  { id: "speech", label: "Talking head", icon: "mic" },
-  { id: "behind", label: "Behind the speaker", icon: "layers" },
-  { id: "music", label: "Music + lyrics", icon: "audio" },
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "speech", label: "Talking head" },
+  { id: "behind", label: "Behind speaker" },
+  { id: "music", label: "Music" },
 ];
 const inFilter = (s: Style, f: Filter) => (f === "all" ? true : f === "behind" ? s.behind : f === "music" ? s.group === "music" : s.group === "speech" && !s.behind);
 
@@ -45,14 +45,15 @@ export function CaptionsPage({ preset, onUsed }: { preset: CaptionInput | null; 
   const [jobs, setJobs] = useState<Job[]>([]);
   const [clips, setClips] = useState<CaptionInput[]>([]);
   const [video, setVideo] = useState<CaptionInput | null>(null);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<Filter>("speech");
   const [pick, setPick] = useState("glide");
   const [variant, setVariant] = useState("");
   const [emphasis, setEmphasis] = useState<"auto" | "numbers" | "off">("auto");
   const [words, setWords] = useState("");
   const [uploading, setUploading] = useState(0);
-  const fileRef = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
+  const [viewJob, setViewJob] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     mod
@@ -66,6 +67,7 @@ export function CaptionsPage({ preset, onUsed }: { preset: CaptionInput | null; 
   useEffect(() => {
     if (preset) {
       setVideo(preset);
+      setViewJob(null);
       onUsed();
     }
   }, [preset, onUsed]);
@@ -91,6 +93,7 @@ export function CaptionsPage({ preset, onUsed }: { preset: CaptionInput | null; 
   const cur = styles.find((s) => s.name === pick);
   const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f.id, styles.filter((s) => inFilter(s, f.id)).length])), [styles]);
   const running = jobs.find((j) => j.status === "running");
+  const shownJob = jobs.find((j) => j.id === viewJob && j.status === "done");
 
   const upload = async (f: File) => {
     setUploading(0.01);
@@ -104,6 +107,7 @@ export function CaptionsPage({ preset, onUsed }: { preset: CaptionInput | null; 
         x.send(f);
       });
       setVideo({ input: res.input, name: f.name, url: URL.createObjectURL(f) });
+      setViewJob(null);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -114,216 +118,212 @@ export function CaptionsPage({ preset, onUsed }: { preset: CaptionInput | null; 
   const go = async () => {
     if (!video) return;
     try {
-      await mod.post("captions", "/jobs", { input: video.input, name: video.name, style: variant ? `${pick}:${variant}` : pick, emphasis, emphasisWords: words });
+      const j = await mod.post<Job>("captions", "/jobs", { input: video.input, name: video.name, style: variant ? `${pick}:${variant}` : pick, emphasis, emphasisWords: words });
       bump();
-      document.getElementById("cap-results")?.scrollIntoView({ behavior: "smooth" });
+      setViewJob(j.id);
     } catch (e) {
       toast((e as Error).message, "error");
     }
   };
 
   return (
-    <>
-      <section className="sx-hero">
-        <Eyebrow>SUBTLE</Eyebrow>
-        <h1 className="sx-h1">
-          Captions that
-          <br />
-          move with you.
-        </h1>
-        <p className="sx-lede">{styles.length || 39} animated styles. Numbers, names and the words that matter are highlighted for you, and captions step off the face and never straddle a cut.</p>
-      </section>
-
-      <section className="sx-section narrow">
-        <Eyebrow>01 · VIDEO</Eyebrow>
-        {video ? (
-          <div className="sx-picked">
-            <video src={video.url} muted playsInline controls />
-            <div>
-              <span className="sx-label mono">SELECTED</span>
-              <p className="sx-picked-name">{video.name}</p>
-              <button className="sx-btn sm ghost" onClick={() => setVideo(null)}>
-                Choose another
-              </button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <button
-              className={`sx-drop ${drag ? "over" : ""}`}
-              onClick={() => fileRef.current?.click()}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDrag(true);
-              }}
-              onDragLeave={() => setDrag(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDrag(false);
-                const f = e.dataTransfer.files[0];
-                if (f) void upload(f);
-              }}
-            >
-              {uploading ? (
-                <>
-                  <span className="mono">UPLOADING {Math.round(uploading * 100)}%</span>
-                  <span className="sx-bar">
-                    <i style={{ width: `${uploading * 100}%` }} />
+    <div className="sx-work">
+      <aside className="sx-side" aria-label="Renders">
+        <button
+          className={`sx-new ${!viewJob ? "on" : ""}`}
+          onClick={() => {
+            setViewJob(null);
+            setVideo(null);
+          }}
+        >
+          <Icon name="plus" size={15} />
+          New captions
+        </button>
+        <p className="sx-side-label mono">RENDERS</p>
+        {!jobs.length && <p className="sx-side-empty">Captioned videos will be listed here.</p>}
+        <ul className="sx-hist">
+          {jobs.map((j) => (
+            <li key={j.id}>
+              <button className={`sx-hist-item ${viewJob === j.id ? "on" : ""}`} onClick={() => setViewJob(j.id)}>
+                <span className="sx-hist-thumb">{j.preview ? <img src={`/api/m/captions/out/${j.preview}`} alt="" /> : <Icon name="captions" size={14} />}</span>
+                <span className="sx-hist-main">
+                  <span className="sx-hist-title">{j.name}</span>
+                  <span className="sx-hist-meta mono">
+                    {j.status === "running" ? (
+                      <>
+                        <span className="rec" /> {Math.round(j.progress * 100)}%
+                      </>
+                    ) : j.status === "error" ? (
+                      <span className="sx-bad">FAILED</span>
+                    ) : (
+                      j.style.toUpperCase()
+                    )}
                   </span>
-                </>
-              ) : (
-                <>
-                  <Icon name="upload" size={20} />
-                  <span>Drop a video here, or click to choose one</span>
-                  <span className="mono sx-dim">MP4 · MOV · WEBM — talking-head works best</span>
-                </>
-              )}
-            </button>
-            <input ref={fileRef} type="file" accept="video/*" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-            {!!clips.length && (
-              <>
-                <p className="sx-label mono sx-or">OR ONE OF YOUR CLIPS</p>
-                <div className="sx-cliprow">
-                  {clips.slice(0, 12).map((c) => (
-                    <button key={c.input} className="sx-mini" onClick={() => setVideo(c)} title={c.name}>
-                      <img src={c.url.replace(/clip(\.captioned)?\.mp4$/, "thumb.jpg")} alt="" />
-                      <span>{c.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </>
-        )}
-      </section>
-
-      <section className="sx-section">
-        <Eyebrow>02 · STYLE</Eyebrow>
-        <div className="sx-filters">
-          {FILTERS.map((f) => (
-            <button key={f.id} className={`sx-chip ${filter === f.id ? "on" : ""}`} onClick={() => setFilter(f.id)}>
-              <Icon name={f.icon} size={13} />
-              {f.label}
-              <span className="mono">{counts[f.id] ?? 0}</span>
-            </button>
-          ))}
-        </div>
-        <div className="sx-gallery">
-          {styles
-            .filter((s) => inFilter(s, filter))
-            .map((s, i) => (
-              <button
-                key={s.name}
-                className={`sx-still ${pick === s.name ? "on" : ""}`}
-                onClick={() => {
-                  setPick(s.name);
-                  setVariant("");
-                }}
-                aria-pressed={pick === s.name}
-              >
-                <span className="sx-still-img">
-                  {s.still ? <img src={s.still} alt="" loading="lazy" /> : <span className="sx-still-ph">{s.label}</span>}
-                </span>
-                <span className="sx-still-cap">
-                  <span className="mono sx-ref">CAP-{String(i + 1).padStart(2, "0")}</span>
-                  {s.label}
-                  {s.behind && <span className="sx-tag mono">BEHIND</span>}
                 </span>
               </button>
-            ))}
-        </div>
-      </section>
+            </li>
+          ))}
+        </ul>
+      </aside>
 
-      <section className="sx-section narrow">
-        <Eyebrow>03 · RENDER</Eyebrow>
-        {cur && (
-          <div className="sx-render">
-            <div className="sx-render-info">
-              <span className="sx-label mono">STYLE</span>
-              <h2 className="sx-h3">{cur.label}</h2>
-              <p className="sx-dim">{cur.description}</p>
-              {cur.behind && !behindOk && <p className="sx-warn">Behind-the-speaker needs macOS; here the big word is drawn in front.</p>}
-            </div>
-            <div className="sx-render-opts">
-              {!!cur.variants.length && (
-                <div className="sx-ctl">
-                  <span className="sx-label mono">COLOURWAY</span>
-                  <div className="sx-pills">
-                    <button className={!variant ? "on" : ""} onClick={() => setVariant("")}>
-                      Default
-                    </button>
-                    {cur.variants.map((v) => (
-                      <button key={v} className={variant === v ? "on" : ""} onClick={() => setVariant(v)}>
-                        {v}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="sx-ctl">
-                <span className="sx-label mono">HIGHLIGHTS</span>
-                <div className="sx-pills">
-                  {(
-                    [
-                      ["auto", "Smart"],
-                      ["numbers", "Numbers"],
-                      ["off", "Off"],
-                    ] as const
-                  ).map(([v, l]) => (
-                    <button key={v} className={emphasis === v ? "on" : ""} onClick={() => setEmphasis(v)}>
-                      {l}
-                    </button>
-                  ))}
+      <main className="sx-canvas">
+        <div className="sx-studio">
+          {/* stage: the video */}
+          <section className="sx-stage" aria-label="Video">
+            {shownJob ? (
+              <div className="sx-stage-frame">
+                <video key={shownJob.id} src={`/api/m/captions/out/${shownJob.video}`} controls autoPlay playsInline />
+                <div className="sx-stage-bar">
+                  <span className="mono sx-dim">{shownJob.style.toUpperCase()}</span>
+                  <a className="sx-btn sm" href={`/api/m/captions/out/${shownJob.video}?download`}>
+                    <Icon name="download" size={13} /> Download
+                  </a>
                 </div>
               </div>
-              <label className="sx-field">
-                <span className="sx-label mono">ALWAYS HIGHLIGHT</span>
-                <input value={words} onChange={(e) => setWords(e.target.value)} placeholder="gold, $5,000" />
-              </label>
-              <button className="sx-btn primary wide" disabled={!video || !!running} onClick={go}>
-                {running ? `Rendering… ${Math.round(running.progress * 100)}%` : video ? `Render with ${cur.label}` : "Choose a video first"}
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-
-      <section className="sx-section" id="cap-results">
-        <Eyebrow>RENDERS</Eyebrow>
-        {!jobs.length ? (
-          <p className="sx-empty">Captioned videos appear here.</p>
-        ) : (
-          <div className="sx-index">
-            {jobs.map((j) => (
-              <div key={j.id} className={`sx-index-row ${j.status}`}>
-                <span className="sx-tag mono">{j.style.toUpperCase()}</span>
-                <span className="mono sx-ref">{j.id.toUpperCase()}</span>
-                <span className="sx-index-name">{j.name}</span>
-                {j.status === "running" ? (
-                  <span className="sx-index-bar">
-                    <span className="sx-bar">
-                      <i style={{ width: `${Math.round(j.progress * 100)}%` }} />
-                    </span>
-                  </span>
-                ) : j.status === "error" ? (
-                  <span className="sx-error-inline" title={j.error}>
-                    {j.error}
-                  </span>
-                ) : (
-                  <span className="sx-index-actions">
-                    <a className="sx-btn sm ghost" href={`/api/m/captions/out/${j.video}`} target="_blank" rel="noreferrer">
-                      <Icon name="play" size={11} /> Play
-                    </a>
-                    <a className="sx-btn sm" href={`/api/m/captions/out/${j.video}?download`}>
-                      <Icon name="download" size={13} /> Download
-                    </a>
-                  </span>
+            ) : viewJob && jobs.find((j) => j.id === viewJob)?.status === "running" ? (
+              <div className="sx-stage-frame wait">
+                <span className="sx-spin" />
+                <span className="mono">STYLING CAPTIONS · {Math.round((running?.progress ?? 0) * 100)}%</span>
+              </div>
+            ) : viewJob && jobs.find((j) => j.id === viewJob)?.status === "error" ? (
+              <div className="sx-stage-frame wait">
+                <span className="mono sx-bad">FAILED</span>
+                <span className="sx-dim">{jobs.find((j) => j.id === viewJob)?.error}</span>
+              </div>
+            ) : video ? (
+              <div className="sx-stage-frame">
+                <video src={video.url} muted playsInline controls />
+                <div className="sx-stage-bar">
+                  <span className="sx-stage-name">{video.name}</span>
+                  <button className="sx-btn sm ghost" onClick={() => setVideo(null)}>
+                    Change
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="sx-stage-pick">
+                <button
+                  className={`sx-drop ${drag ? "over" : ""}`}
+                  onClick={() => fileRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDrag(true);
+                  }}
+                  onDragLeave={() => setDrag(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDrag(false);
+                    const f = e.dataTransfer.files[0];
+                    if (f) void upload(f);
+                  }}
+                >
+                  {uploading ? (
+                    <>
+                      <span className="mono">UPLOADING {Math.round(uploading * 100)}%</span>
+                      <span className="sx-bar">
+                        <i style={{ width: `${uploading * 100}%` }} />
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="upload" size={22} />
+                      <b>Drop a video</b>
+                      <span className="sx-dim">or click to choose · MP4, MOV, WebM</span>
+                    </>
+                  )}
+                </button>
+                <input ref={fileRef} type="file" accept="video/*" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+                {!!clips.length && (
+                  <>
+                    <p className="sx-side-label mono">OR USE ONE OF YOUR CLIPS</p>
+                    <div className="sx-cliprow">
+                      {clips.slice(0, 10).map((c) => (
+                        <button key={c.input} className="sx-mini" onClick={() => setVideo(c)} title={c.name}>
+                          <img src={c.url.replace(/clip(\.captioned)?\.mp4$/, "thumb.jpg")} alt="" />
+                          <span>{c.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
                 )}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
-    </>
+            )}
+          </section>
+
+          {/* panel: style + options */}
+          <section className="sx-panel" aria-label="Caption style">
+            <div className="sx-panel-head">
+              <h2>Caption style</h2>
+              <div className="sx-seg small">
+                {FILTERS.map((f) => (
+                  <button key={f.id} className={filter === f.id ? "on" : ""} onClick={() => setFilter(f.id)}>
+                    {f.label} <span className="mono">{counts[f.id] ?? 0}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="sx-stylegrid" role="radiogroup" aria-label="Caption style">
+              {styles
+                .filter((s) => inFilter(s, filter))
+                .map((s) => (
+                  <button
+                    key={s.name}
+                    role="radio"
+                    aria-checked={pick === s.name}
+                    className={`sx-styleopt ${pick === s.name ? "on" : ""}`}
+                    onClick={() => {
+                      setPick(s.name);
+                      setVariant("");
+                    }}
+                    title={s.description}
+                  >
+                    <span className="sx-styleopt-img">{s.still ? <img src={s.still} alt="" loading="lazy" /> : <span className="mono">{s.label}</span>}</span>
+                    <span className="sx-styleopt-name">{s.label}</span>
+                  </button>
+                ))}
+            </div>
+
+            {cur && (
+              <div className="sx-panel-foot">
+                <p className="sx-panel-desc">
+                  <b>{cur.label}.</b> {cur.description}
+                </p>
+                {cur.behind && !behindOk && <p className="sx-warn">Behind-the-speaker needs macOS; here the big word is drawn in front.</p>}
+                <div className="sx-opts">
+                  {!!cur.variants.length && (
+                    <label>
+                      <span className="mono sx-dim">COLOURWAY</span>
+                      <select value={variant} onChange={(e) => setVariant(e.target.value)}>
+                        <option value="">Default</option>
+                        {cur.variants.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    <span className="mono sx-dim">HIGHLIGHTS</span>
+                    <select value={emphasis} onChange={(e) => setEmphasis(e.target.value as typeof emphasis)}>
+                      <option value="auto">Smart</option>
+                      <option value="numbers">Numbers only</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                  <label className="grow">
+                    <span className="mono sx-dim">ALWAYS HIGHLIGHT</span>
+                    <input value={words} onChange={(e) => setWords(e.target.value)} placeholder="gold, $5,000" />
+                  </label>
+                </div>
+                <button className="sx-btn primary wide" disabled={!video || !!running} onClick={go}>
+                  {running ? `Rendering… ${Math.round(running.progress * 100)}%` : video ? `Render with ${cur.label}` : "Add a video first"}
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    </div>
   );
 }
