@@ -5,7 +5,7 @@
 // optionally finished with subtle captions.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { extname, join, relative } from "node:path";
 import { z } from "zod";
 import { ffmpeg, probe } from "../../core/ffmpeg.js";
 import { jobs } from "../../core/jobs.js";
@@ -239,19 +239,44 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
   const look = LOOKS.find((l) => l.id === req.look)!;
   const captionStyle = req.captions && req.captions !== "none" ? req.captions : null;
   const share = 0.66 / clips.length;
+  // Start every clip's download now (3 at a time) so the network works while clips render one by one.
+  const PAD = 1;
+  const queue = clips.map((c) => ({ c, start: Math.max(0, c.start - PAD) }));
+  const downloads = new Map<string, Promise<string>>();
+  let slots = 3;
+  const waiting: (() => void)[] = [];
+  const slot = async () => {
+    if (slots > 0) return void slots--;
+    await new Promise<void>((r) => waiting.push(r));
+  };
+  const release = () => (waiting.length ? waiting.shift()!() : void slots++);
+  for (const { c, start } of queue) {
+    const src = sources.find((s) => s.id === c.sourceId)!;
+    const cdir = join(dir, c.id);
+    const file = join(cdir, "source.mp4");
+    const p = (async () => {
+      await slot();
+      try {
+        await mkdir(cdir, { recursive: true });
+        await downloadSection(src.url, start, c.end + PAD, file);
+        return file;
+      } finally {
+        release();
+      }
+    })();
+    p.catch(() => {}); // awaited (and reported) in the loop below
+    downloads.set(c.id, p);
+  }
   for (const [n, c] of clips.entries()) {
     const base = 0.32 + n * share;
     const setClip = (patch: Partial<Clip>, text: string, p = 0) =>
       stage(base + share * p, `Clip ${n + 1} of ${clips.length}: ${text}`, (r) => Object.assign(r.clips.find((x) => x.id === c.id)!, patch, { stage: text }));
     try {
-      const src = sources.find((s) => s.id === c.sourceId)!;
       const cdir = join(dir, c.id);
-      await mkdir(cdir, { recursive: true });
-      const pad = 1;
+      const pad = PAD;
       const a = Math.max(0, c.start - pad);
       await setClip({ status: "rendering" }, "downloading", 0.05);
-      const file = join(cdir, "source.mp4");
-      await downloadSection(src.url, a, c.end + pad, file);
+      const file = await downloads.get(c.id)!;
 
       await setClip({}, "transcribing", 0.3);
       const store = await ProjectStore.create(cdir, c.title);
@@ -325,8 +350,14 @@ export const clipsModule: StudioModule = {
       ctx.emit("removed", { id: m[1] });
       return { json: { ok: true } };
     }
-    if ((m = path.match(/^\/file\/(run\w+)\/(c\w+)\/([\w.-]+\.(?:mp4|jpg))$/)) && method === "GET")
-      return { file: join(await ctx.dataDir(), m[1], m[2], m[3]), download: req.query.has("download") };
+    if ((m = path.match(/^\/file\/(run\w+)\/(c\w+)\/([\w.-]+\.(?:mp4|jpg))$/)) && method === "GET") {
+      if (!req.query.has("download")) return { file: join(await ctx.dataDir(), m[1], m[2], m[3]) };
+      // Save as "<clip title>-<n>.mp4" instead of clip.captioned.mp4.
+      const run = (await listRuns(ctx)).find((r) => r.id === m![1]);
+      const i = run?.clips.findIndex((c) => c.id === m![2]) ?? -1;
+      const slug = (run?.clips[i]?.title ?? "clip").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "clip";
+      return { file: join(await ctx.dataDir(), m[1], m[2], m[3]), download: `${slug}-${String(i + 1).padStart(2, "0")}${extname(m[3])}` };
+    }
     return undefined;
   },
 

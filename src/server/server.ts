@@ -567,7 +567,7 @@ async function json<T>(req: IncomingMessage): Promise<T> {
 }
 
 /** Static file with HTTP Range support (needed for <video> seeking). */
-async function serveFile(req: IncomingMessage, res: ServerResponse, file: string, download = false) {
+async function serveFile(req: IncomingMessage, res: ServerResponse, file: string, download: boolean | string = false) {
   let info;
   try {
     info = await stat(file);
@@ -576,7 +576,7 @@ async function serveFile(req: IncomingMessage, res: ServerResponse, file: string
   }
   const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
   const headers: Record<string, string | number> = { "content-type": type, "accept-ranges": "bytes", "cache-control": type.startsWith("text/html") ? "no-cache" : "no-store" };
-  if (download) headers["content-disposition"] = `attachment; filename="${basename(file).replace(/"/g, "")}"`;
+  if (download) headers["content-disposition"] = `attachment; filename="${(typeof download === "string" ? download : basename(file)).replace(/["\\\r\n]/g, "")}"`;
   const range = req.headers.range && /bytes=(\d*)-(\d*)/.exec(req.headers.range);
   if (range) {
     const start = range[1] ? Number(range[1]) : Math.max(0, info.size - Number(range[2]));

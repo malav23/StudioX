@@ -24,7 +24,8 @@ export interface ModuleRequest {
 export type ModuleResponse =
   | { json: unknown; status?: number }
   /** Serve a file from disk (must be inside the module's data dir; the host checks). */
-  | { file: string; download?: boolean };
+  /** download: true = save with the file's own name; a string = save under that name. */
+  | { file: string; download?: boolean | string };
 
 export interface ModuleContext {
   store: ProjectStore;
