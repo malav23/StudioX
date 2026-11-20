@@ -1,4 +1,5 @@
 const PATHS: Record<string, string> = {
+  globe: "M12 21a9 9 0 100-18 9 9 0 000 18zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18",
   arrowUp: "M12 19V5M5 12l7-7 7 7",
   target: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 16a4 4 0 100-8 4 4 0 000 8zM12 12h.01",
   clips: "M7 3h10v4H7zM4 9h16v12H4zM9 13l5 2.5L9 18z",

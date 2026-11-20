@@ -18,6 +18,7 @@ import { ModuleError, type ModuleContext, type StudioModule } from "../types.js"
 import { activeFinder, findMoments, type FinderId } from "./find.js";
 import { editOps, LOOKS, PACING, type PacingId } from "./styles.js";
 import { listStyles } from "../captions/index.js";
+import { briefFor, isVideoLink, readWebsite, type SiteBrief, type SiteInfo } from "./website.js";
 import { downloadSection, fetchCaptions, searchYouTube, videoInfo, type SourceVideo, type TWord } from "./youtube.js";
 
 export const LENGTHS = {
@@ -28,7 +29,8 @@ export const LENGTHS = {
 export type LengthId = keyof typeof LENGTHS;
 
 export interface ClipRequest {
-  mode: "link" | "topic";
+  /** link: clip one video. topic: search YouTube. website: read the site, then search YouTube for what it's about. */
+  mode: "link" | "topic" | "website";
   url?: string;
   topic?: string;
   objective?: string;
@@ -71,6 +73,9 @@ export interface ClipRun {
   error?: string;
   finder?: FinderId;
   sources: SourceVideo[];
+  /** Website mode: the page that was read and the brief made from it. */
+  site?: Omit<SiteInfo, "text" | "headings">;
+  brief?: SiteBrief;
   clips: Clip[];
 }
 
@@ -114,6 +119,14 @@ async function update(ctx: ModuleContext, id: string, f: (r: ClipRun) => void): 
   return run;
 }
 
+const hostOf = (u: string) => {
+  try {
+    return new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).hostname.replace(/^www\./, "");
+  } catch {
+    return u;
+  }
+};
+
 // ---------------------------------------------------------------- pipeline
 
 export async function startRun(ctx: ModuleContext, req: ClipRequest): Promise<{ run: ClipRun; done: Promise<ClipRun> }> {
@@ -121,7 +134,9 @@ export async function startRun(ctx: ModuleContext, req: ClipRequest): Promise<{ 
   const length = LENGTHS[req.length] ? req.length : "medium";
   const look = LOOKS.find((l) => l.id === req.look) ?? LOOKS[0];
   if (req.captions && req.captions !== "none" && !(await listStyles()).some((s) => s.name === req.captions)) throw new ModuleError(`unknown caption style "${req.captions}"`);
-  if (req.mode === "link" && !/^https?:\/\//i.test(req.url ?? "")) throw new ModuleError("Paste a video link (YouTube or any site yt-dlp supports)");
+  if ((req.mode === "link" || req.mode === "website") && !req.url?.trim()) throw new ModuleError("Paste a video link or a website");
+  // A non-video URL sent as a "link" is a website to research.
+  if (req.mode === "link" && !isVideoLink(req.url!)) req = { ...req, mode: "website" };
   if (req.mode === "topic" && !req.topic?.trim()) throw new ModuleError("Add a topic to search for");
   const request: ClipRequest = {
     ...req,
@@ -138,7 +153,8 @@ export async function startRun(ctx: ModuleContext, req: ClipRequest): Promise<{ 
   await withRuns(ctx, (runs) => void runs.unshift(run));
   ctx.emit("run", run);
 
-  const label = request.mode === "link" ? "Clipping a video" : `Clipping “${request.topic!.slice(0, 32)}”`;
+  const label =
+    request.mode === "link" ? "Clipping a video" : request.mode === "website" ? `Clipping for ${hostOf(request.url!)}` : `Clipping “${request.topic!.slice(0, 32)}”`;
   const done = jobs
     .run("clips", label, (update_) => pipeline(ctx, run.id, request, update_))
     .catch((err) => update(ctx, run.id, (r) => Object.assign(r, { status: "error", error: err instanceof Error ? err.message : String(err), stage: "Failed" })))
@@ -165,12 +181,35 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
     await stage(0.03, "Reading the video");
     sources = [await videoInfo(req.url!)];
   } else {
-    await stage(0.03, "Searching YouTube");
-    const query = [req.topic, req.objective].filter(Boolean).join(" ");
-    const found = await searchYouTube(query, 12);
-    const usable = found.filter((v) => v.duration >= 120 && v.duration <= 3 * 3600);
-    sources = (usable.length ? usable : found).slice(0, Math.min(5, Math.ceil(req.count / 2) + 2));
-    if (!sources.length) throw new Error(`YouTube returned nothing for “${query}”`);
+    let queries = [[req.topic, req.objective].filter(Boolean).join(" ")];
+    if (req.mode === "website") {
+      await stage(0.02, `Reading ${hostOf(req.url!)}`);
+      const site = await readWebsite(req.url!);
+      await stage(0.04, "Working out what the site is about");
+      const brief = await briefFor(site, req.objective);
+      const { text: _t, headings: _h, ...siteCard } = site;
+      // From here on the run behaves like a topic run built from the site.
+      req = { ...req, topic: brief.topic, objective: brief.objective };
+      queries = brief.queries;
+      await stage(0.05, `Searching YouTube: ${queries.map((q) => `“${q}”`).join(", ")}`, (r) => Object.assign(r, { site: siteCard, brief }));
+    } else {
+      await stage(0.03, "Searching YouTube");
+    }
+    // Several searches: take results round-robin so every angle is represented, no duplicates.
+    const lists = await Promise.all(queries.map((q) => searchYouTube(q, 10).catch(() => [] as SourceVideo[])));
+    const seen = new Set<string>();
+    const merged: SourceVideo[] = [];
+    for (let i = 0; i < 10; i++)
+      for (const l of lists) {
+        const v = l[i];
+        if (v && !seen.has(v.id)) {
+          seen.add(v.id);
+          merged.push(v);
+        }
+      }
+    const usable = merged.filter((v) => v.duration >= 120 && v.duration <= 3 * 3600);
+    sources = (usable.length ? usable : merged).slice(0, Math.min(6, Math.ceil(req.count / 2) + 2 + (queries.length > 1 ? 1 : 0)));
+    if (!sources.length) throw new Error(`YouTube returned nothing for ${queries.map((q) => `“${q}”`).join(", ")}`);
   }
   await stage(0.08, `Reading ${sources.length === 1 ? "the transcript" : `${sources.length} transcripts`}`, (r) => (r.sources = sources));
 
@@ -183,7 +222,7 @@ async function pipeline(ctx: ModuleContext, id: string, req: ClipRequest, job: (
   }
   if (!withWords.length)
     throw new Error(req.mode === "link" ? "This video has no captions to read, so its moments can't be found without downloading it in full." : "None of the videos found have captions to read. Try a broader topic.");
-  if (req.mode === "topic" && withWords.length < sources.length)
+  if (req.mode !== "link" && withWords.length < sources.length)
     await stage(0.26, `Skipped ${sources.length - withWords.length} video${sources.length - withWords.length === 1 ? "" : "s"} without captions`, (r) => (r.sources = withWords.map((w) => w.video)));
 
   // 3. Moments
@@ -295,9 +334,9 @@ export const clipsModule: StudioModule = {
     {
       name: "make_clips",
       description:
-        "Make short clips. mode 'link': clip one video (url). mode 'topic': search YouTube for topic + objective and clip the best moments across the top results. Each clip is trimmed, reframed and edited in a look (punchy, clean, podcast, bold, story, news, plain); pacing (fast/natural/relaxed) and captions (any subtle style or none) can override the look. Takes minutes; returns the finished clips.",
+        "Make short clips. mode 'link': clip one video (url). mode 'website': read a website (url), work out what it's about and clip matching moments from YouTube. mode 'topic': search YouTube for topic + objective and clip the best moments across the top results. Each clip is trimmed, reframed and edited in a look (punchy, clean, podcast, bold, story, news, plain); pacing (fast/natural/relaxed) and captions (any subtle style or none) can override the look. Takes minutes; returns the finished clips.",
       input: {
-        mode: z.enum(["link", "topic"]),
+        mode: z.enum(["link", "topic", "website"]).describe("website: read the site at url, work out what it's about, search YouTube for it"),
         url: z.string().optional(),
         topic: z.string().optional(),
         objective: z.string().optional(),

@@ -3,6 +3,7 @@ import { mod } from "../api";
 import { Icon } from "../components/Icon";
 import { toast, useStore } from "../store";
 import { bump, fmt, setPage, useDismiss } from "./App";
+import { inputKind } from "../../../src/modules/clips/links";
 
 interface Look {
   id: string;
@@ -57,7 +58,7 @@ interface Clip {
 interface Run {
   id: string;
   createdAt: string;
-  request: { mode: "link" | "topic"; url?: string; topic?: string; objective?: string; count: number; length: string; look?: string; pacing?: string; captions?: string; style?: string };
+  request: { mode: "link" | "topic" | "website"; url?: string; topic?: string; objective?: string; count: number; length: string; look?: string; pacing?: string; captions?: string; style?: string };
   status: "running" | "done" | "error";
   stage: string;
   progress: number;
@@ -65,10 +66,25 @@ interface Run {
   finder?: string;
   sources: Source[];
   clips: Clip[];
+  site?: { url: string; title: string; siteName: string; description: string; image: string | null };
+  brief?: { topic: string; objective: string; queries: string[]; by: "claude" | "page" };
 }
 
-const isLink = (s: string) => /^https?:\/\/\S+$/i.test(s.trim()) || /^(www\.)?(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|x\.com|twitter\.com|vimeo\.com)\//i.test(s.trim());
 const asUrl = (s: string) => (/^https?:\/\//i.test(s.trim()) ? s.trim() : `https://${s.trim()}`);
+
+const MODE_ICON: Record<Run["request"]["mode"], string> = { link: "film", topic: "search", website: "globe" };
+const hostOf = (u?: string) => {
+  try {
+    return new URL(u ?? "").hostname.replace(/^www\./, "");
+  } catch {
+    return u ?? "";
+  }
+};
+function runTitle(r: Run): string {
+  if (r.request.mode === "link") return r.sources[0]?.title ?? r.request.url ?? "";
+  if (r.request.mode === "website") return r.site?.title ?? hostOf(r.request.url);
+  return r.request.topic ?? "";
+}
 
 const clipFile = (run: Run, c: Clip, f?: string) => (f ? `/api/m/clips/file/${run.id}/${c.id}/${f.split("/").pop()}` : null);
 
@@ -120,12 +136,12 @@ function History({ runs, selected, onSelect }: { runs: Run[]; selected: string |
       <ul className="sx-hist">
         {runs.map((r) => {
           const done = r.clips.filter((c) => c.status === "done");
-          const thumb = done[0] ? clipFile(r, done[0], done[0].thumb) : (r.sources[0]?.thumbnail ?? null);
-          const title = r.request.mode === "link" ? (r.sources[0]?.title ?? r.request.url) : r.request.topic;
+          const thumb = done[0] ? clipFile(r, done[0], done[0].thumb) : (r.site?.image ?? r.sources[0]?.thumbnail ?? null);
+          const title = runTitle(r);
           return (
             <li key={r.id}>
               <button className={`sx-hist-item ${selected === r.id ? "on" : ""}`} onClick={() => onSelect(r.id)}>
-                <span className="sx-hist-thumb">{thumb ? <img src={thumb} alt="" referrerPolicy="no-referrer" /> : <Icon name={r.request.mode === "link" ? "film" : "search"} size={14} />}</span>
+                <span className="sx-hist-thumb">{thumb ? <img src={thumb} alt="" referrerPolicy="no-referrer" /> : <Icon name={MODE_ICON[r.request.mode]} size={14} />}</span>
                 <span className="sx-hist-main">
                   <span className="sx-hist-title">{title}</span>
                   <span className="sx-hist-meta mono">
@@ -160,8 +176,10 @@ function Composer({ opts, capStyles, onStarted, recent }: { opts: Options; capSt
   const [pacing, setPacing] = useState<string | null>(null);
   const [captions, setCaptions] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const link = isLink(text);
-  const topic = !!text.trim() && !link;
+  const kind = inputKind(text);
+  const link = kind === "video";
+  const site = kind === "website";
+  const topic = kind === "topic";
 
   const look = opts.looks.find((l) => l.id === lookId)!;
   const usePacing = pacing ?? look.pacing;
@@ -173,10 +191,10 @@ function Composer({ opts, capStyles, onStarted, recent }: { opts: Options; capSt
     setBusy(true);
     try {
       const r = await mod.post<Run>("clips", "/runs", {
-        mode: link ? "link" : "topic",
-        url: link ? asUrl(text) : undefined,
+        mode: link ? "link" : site ? "website" : "topic",
+        url: link || site ? asUrl(text) : undefined,
         topic: topic ? text.trim() : undefined,
-        objective: topic ? goal.trim() : undefined,
+        objective: topic || site ? goal.trim() || undefined : undefined,
         count,
         length,
         look: lookId,
@@ -198,32 +216,38 @@ function Composer({ opts, capStyles, onStarted, recent }: { opts: Options; capSt
     <div className="sx-compose-wrap">
       <div className="sx-compose-head">
         <h1>What should we clip?</h1>
-        <p>Paste a video link, or type a topic and we'll find the moments on YouTube.</p>
+        <p>Paste a video to clip it, a website to find clips about it, or type a topic.</p>
       </div>
 
       <form
-        className={`sx-composer ${link ? "is-link" : topic ? "is-topic" : ""}`}
+        className={`sx-composer ${kind !== "empty" ? "is-set" : ""}`}
         onSubmit={(e) => {
           e.preventDefault();
           void go();
         }}
       >
         <div className="sx-composer-input">
-          <span className="sx-mode-badge mono">{link ? "LINK" : topic ? "TOPIC" : "AUTO"}</span>
+          <span className="sx-mode-badge mono">{link ? "VIDEO" : site ? "WEBSITE" : topic ? "TOPIC" : "AUTO"}</span>
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="youtube.com/watch?v=…  or  salary negotiation for freshers"
-            aria-label="Video link or topic"
+            placeholder="A video link, a website, or a topic"
+            aria-label="Video link, website or topic"
             autoFocus
           />
         </div>
-        {topic && (
+        {(topic || site) && (
           <div className="sx-composer-goal">
             <span className="mono">GOAL</span>
-            <input value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should the clips achieve? (optional) e.g. tactics to use in an interview" aria-label="Goal" />
+            <input
+              value={goal}
+              onChange={(e) => setGoal(e.target.value)}
+              placeholder={site ? "Optional: what the clips should do for this site, e.g. explain the product to founders" : "Optional: what the clips should achieve, e.g. tactics to use in an interview"}
+              aria-label="Goal"
+            />
           </div>
         )}
+        {site && <p className="sx-composer-note">We'll read this site, work out what it's about and find matching moments on YouTube.</p>}
         <div className="sx-chips">
           <LookChip opts={opts} capStyles={capStyles} look={look} usePacing={usePacing} useCaptions={useCaptions} custom={custom} onLook={(id) => (setLookId(id), setPacing(null), setCaptions(null))} onPacing={setPacing} onCaptions={setCaptions} />
           <Chip label={`${count} clip${count === 1 ? "" : "s"}`} icon="layers">
@@ -392,7 +416,7 @@ const PHASES = [
 ];
 
 function RunView({ run, onNew }: { run: Run; onNew: () => void }) {
-  const title = run.request.mode === "link" ? (run.sources[0]?.title ?? run.request.url) : run.request.topic;
+  const title = runTitle(run);
   const done = run.clips.filter((c) => c.status === "done").length;
   const phase = run.status === "running" ? PHASES.findIndex((p) => run.progress <= p.until) : run.status === "done" ? PHASES.length : PHASES.findIndex((p) => run.progress <= p.until);
   const sourceOf = useMemo(() => Object.fromEntries(run.sources.map((s) => [s.id, s])), [run.sources]);
@@ -411,10 +435,10 @@ function RunView({ run, onNew }: { run: Run; onNew: () => void }) {
       <header className="sx-run-head">
         <div>
           <p className="mono sx-dim">
-            {run.request.mode === "link" ? "FROM A LINK" : "FROM A TOPIC"} · {new Date(run.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }).toUpperCase()}
+            {run.request.mode === "link" ? "FROM A VIDEO" : run.request.mode === "website" ? "FROM A WEBSITE" : "FROM A TOPIC"} · {new Date(run.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }).toUpperCase()}
           </p>
           <h1>{title}</h1>
-          {run.request.objective && <p className="sx-run-goal">Goal: {run.request.objective}</p>}
+          {run.request.mode !== "website" && run.request.objective && <p className="sx-run-goal">Goal: {run.request.objective}</p>}
           <p className="sx-run-meta mono">
             {run.request.count} × {run.request.length} · {(run.request.look ?? run.request.style ?? "").toUpperCase()}
             {run.request.pacing ? ` · ${run.request.pacing.toUpperCase()} CUTS` : ""}
@@ -447,7 +471,34 @@ function RunView({ run, onNew }: { run: Run; onNew: () => void }) {
       {run.status === "running" && <p className="sx-run-stage mono">{run.stage}</p>}
       {run.status === "error" && <p className="sx-error">{run.error}</p>}
 
-      {run.request.mode === "topic" && !!run.sources.length && (
+      {run.site && (
+        <div className="sx-site">
+          <a className="sx-site-card" href={run.site.url} target="_blank" rel="noreferrer">
+            {run.site.image ? <img src={run.site.image} alt="" referrerPolicy="no-referrer" /> : <span className="sx-site-ph"><Icon name="globe" size={18} /></span>}
+            <span>
+              <span className="mono sx-dim">{run.site.siteName.toUpperCase()}</span>
+              <b>{run.site.title}</b>
+              {run.site.description && <span className="sx-site-desc">{run.site.description}</span>}
+            </span>
+          </a>
+          {run.brief && (
+            <div className="sx-brief">
+              <p className="mono sx-dim">{run.brief.by === "claude" ? "CLAUDE READ IT AS" : "READ FROM THE PAGE AS"}</p>
+              <p className="sx-brief-topic">{run.brief.topic}</p>
+              <p className="sx-brief-obj">{run.brief.objective}</p>
+              <div className="sx-brief-q">
+                {run.brief.queries.map((q) => (
+                  <span key={q} className="mono">
+                    <Icon name="search" size={11} /> {q}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {run.request.mode !== "link" && !!run.sources.length && (
         <div className="sx-sources">
           {run.sources.map((s) => (
             <a key={s.id} href={s.url} target="_blank" rel="noreferrer" className="sx-source" title={s.title}>
