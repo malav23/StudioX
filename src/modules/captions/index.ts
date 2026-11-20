@@ -177,6 +177,7 @@ export interface CaptionFileOptions {
 /** Run subtle on one video file. */
 export async function captionFile(o: CaptionFileOptions): Promise<{ output: string; preview: string | null; highlighted: unknown; warnings: string[] }> {
   await mkdir(o.work, { recursive: true });
+  await mkdir(dirname(o.output), { recursive: true });
   const args = [o.input, "--style", o.style, "--out", o.output, "--work", o.work];
   if (o.words?.length) {
     const info = await probe(o.input);
