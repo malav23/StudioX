@@ -66,7 +66,7 @@ export function phrases(words: TWord[]): Phrase[] {
     cur.push(w);
     const next = words[i + 1];
     const gap = next ? next.start - w.end : 2;
-    if (gap > 0.45 || /[.?!]["')]?$/.test(w.text) || cur.length >= 28) flush(gap);
+    if (gap > 0.45 || /[.?!]["')]?$/.test(w.text) || cur.length >= 16) flush(gap);
   });
   flush(2);
   return out;
@@ -92,8 +92,9 @@ function viaLocal(req: FindRequest): Moment[] {
   for (const { video, words } of req.sources) {
     const ps = phrases(words);
     for (let i = 0; i < ps.length; i++) {
-      // Start on a phrase that follows a real pause: a clean entry point.
-      if (i > 0 && ps[i - 1].gap < 0.35) continue;
+      // A phrase after a real pause (or a sentence end) is a clean entry point. Auto captions rarely
+      // have pauses, so this is a bonus, not a requirement.
+      const cleanStart = i === 0 || ps[i - 1].gap >= 0.35 || /[.?!]["')]?$/.test(ps[i - 1].text) ? 1 : 0;
       let j = i;
       while (j + 1 < ps.length && ps[j + 1].end - ps[i].start <= req.maxLen) j++;
       // Walk back to the last phrase that ends on a pause, keeping the minimum length.
@@ -114,7 +115,7 @@ function viaLocal(req: FindRequest): Moment[] {
       const wps = t.length ? text.split(" ").length / len : 0;
       const pace = wps >= 2 && wps <= 4 ? 1 : 0.5;
       const ending = ps[j].gap >= 0.6 ? 1 : 0.6;
-      const score = 0.45 * relevance + 0.3 * Math.min(1, hook) + 0.15 * pace + 0.1 * ending - 0.25 * greeting;
+      const score = 0.42 * relevance + 0.28 * Math.min(1, hook) + 0.12 * pace + 0.09 * ending + 0.09 * cleanStart - 0.25 * greeting;
       const why = [
         hits ? `${hits} mention${hits === 1 ? "" : "s"} of your topic` : null,
         hook >= 0.6 ? "opens with a hook" : null,
