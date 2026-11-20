@@ -67,7 +67,25 @@ export interface Styles {
   luts: string[];
 }
 
-export const WORKSPACES = ["edit", "reference", "captions", "clips"] as const;
+export const WORKSPACES = ["chat", "edit", "reference", "captions", "clips"] as const;
+
+export type ChatPart =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool"; id: string; name: string; input: unknown; status: "running" | "done" | "error"; result?: string; images?: string[]; progress?: number; detail?: string };
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  parts: ChatPart[];
+  at: string;
+}
+export interface ChatState {
+  log: ChatMessage[];
+  busy: boolean;
+  available: boolean;
+  model: string;
+  loaded: boolean;
+}
 export type Workspace = (typeof WORKSPACES)[number];
 
 export interface State {
@@ -110,6 +128,7 @@ export interface State {
   workspace: Workspace;
   /** Bumped on every module event, so module views can refetch. */
   moduleTick: number;
+  chat: ChatState;
   rightTab: "feedback" | "edit" | "style" | "output";
   /** Narrow windows show the inspector as a slide-over. */
   inspectorOpen: boolean;
@@ -178,12 +197,13 @@ export const store = createStore<State>({
   workspace: (() => {
     try {
       const w = localStorage.getItem("studiox:workspace");
-      return (WORKSPACES as readonly string[]).includes(w ?? "") ? (w as Workspace) : "edit";
+      return (WORKSPACES as readonly string[]).includes(w ?? "") ? (w as Workspace) : "chat";
     } catch {
-      return "edit";
+      return "chat";
     }
   })(),
   moduleTick: 0,
+  chat: { log: [], busy: false, available: true, model: "", loaded: false },
   rightTab: "feedback",
   inspectorOpen: false,
   leftOpen: true,

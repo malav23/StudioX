@@ -14,6 +14,7 @@ import { Rail } from "./components/Rail";
 import { ReferenceWorkspace } from "./workspaces/Reference";
 import { CaptionsWorkspace } from "./workspaces/Captions";
 import { ClipsWorkspace } from "./workspaces/Clips";
+import { ChatWorkspace } from "./workspaces/Chat";
 
 export function App() {
   const ready = useStore((s) => !!s.project);
@@ -42,7 +43,9 @@ export function App() {
     <div className="shell">
       <Rail />
       <div className="shell-main">
-        {workspace === "edit" ? (
+        {workspace === "chat" ? (
+          <ChatWorkspace />
+        ) : workspace === "edit" ? (
           <EditWorkspace />
         ) : (
           <>

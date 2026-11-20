@@ -35,6 +35,22 @@ src/core/engines.ts           runs vendored Python engines through `uv run` (inl
 engines/                      subtle, dissect (unmodified)
 ```
 
+### Chat agent (`src/agent/chat.ts`)
+
+Chat is the home screen. The in-app agent and an external agent (Claude Code over MCP) use **the same tools**:
+`buildMcpServer({ embedded: true })` builds the MCP server in-process and the agent connects to it over an
+in-memory transport, so every editor and module tool is available with no second implementation. Embedded mode
+drops the four tools that only make sense externally (`create_project`, `open_project`, `open_editor`, `wait_for_feedback`).
+
+- Model `claude-opus-5-5` (override with `STUDIOX_MODEL`), adaptive thinking with summarized display, effort `medium`,
+  automatic prompt caching, server-side refusal fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
+- Manual streaming loop: text, thinking and tool steps stream to the UI over the existing WebSocket (`{type:"chat"}`).
+  Tools in one turn run in parallel; every result goes back in one message. Images from tools (contact sheets,
+  previews) are saved and shown inline. Stop aborts the stream and closes any open tool calls so history stays valid.
+- Conversation is saved per project in `.cutroom/chat/thread.json`.
+- Credentials: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or an `ant auth login` profile. Without them, chat
+  explains how to connect, and the rest of the studio works as before.
+
 ### Module contract (`src/modules/types.ts`)
 
 A module is a plain object:

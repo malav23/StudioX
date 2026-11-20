@@ -98,15 +98,11 @@ export function Palette() {
       ? {
           id: "ask",
           label: `Ask Claude: “${q.trim()}”`,
-          hint: "Sends a note to the connected agent",
+          hint: "Opens the chat",
           icon: "sparkle",
           run: async () => {
-            const s = store.get();
-            const fb = await api.addFeedback({ note: q.trim(), time: s.range ? { start: s.range.start, end: s.range.end } : { start: s.time, end: null } });
-            if (fb) {
-              toast(`Sent to Claude (note #${fb.n})`, "agent");
-              panel("feedback");
-            }
+            const { askClaude } = await import("../workspaces/Chat");
+            void askClaude(q.trim());
           },
         }
       : null;

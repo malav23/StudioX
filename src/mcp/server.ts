@@ -72,24 +72,39 @@ Everything is undoable (undo / redo). Prefer one edit call with many ops over ma
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 export async function startMcp(initialProject?: string): Promise<void> {
-  let store: ProjectStore | undefined = initialProject ? await ProjectStore.open(initialProject) : undefined;
+  const { server } = await buildMcpServer({ store: initialProject ? await ProjectStore.open(initialProject) : undefined });
+  await server.connect(new StdioServerTransport());
+}
+
+/** Tools that only make sense for an external agent (they switch projects, open windows, or block on the user). */
+const EMBEDDED_SKIP = new Set(["create_project", "open_project", "open_editor", "wait_for_feedback"]);
+
+/**
+ * Build the MCP server with every editor and module tool. `startMcp` serves it over stdio for external agents;
+ * the in-app chat agent connects to it in-process (`embedded`) so both share one tool implementation.
+ */
+export async function buildMcpServer(opts: { store?: ProjectStore; embedded?: boolean } = {}): Promise<{ server: McpServer }> {
+  let store: ProjectStore | undefined = opts.store;
+  const embedded = !!opts.embedded;
   let editor: RunningServer | undefined;
 
   const server = new McpServer({ name: "studiox", version: VERSION }, { instructions: INSTRUCTIONS });
 
   // Presence heartbeat so the editor can show that an agent is connected (and watching for feedback).
   let watching = false;
-  const beat = () => (store ? store.setAgent({ pid: process.pid, watching }).catch(() => {}) : Promise.resolve());
-  const heartbeat = setInterval(() => void beat(), 5000);
-  heartbeat.unref();
-  const goodbye = () => {
-    if (store) void store.setAgent(null);
-  };
-  process.once("exit", goodbye);
-  process.stdin.once("close", () => {
-    goodbye();
-    setTimeout(() => process.exit(0), 200);
-  });
+  const beat = () => (store && !embedded ? store.setAgent({ pid: process.pid, watching }).catch(() => {}) : Promise.resolve());
+  if (!embedded) {
+    const heartbeat = setInterval(() => void beat(), 5000);
+    heartbeat.unref();
+    const goodbye = () => {
+      if (store) void store.setAgent(null);
+    };
+    process.once("exit", goodbye);
+    process.stdin.once("close", () => {
+      goodbye();
+      setTimeout(() => process.exit(0), 200);
+    });
+  }
 
   const need = () => {
     if (!store) throw new Error("No project open. Call create_project or open_project first.");
@@ -103,6 +118,7 @@ export async function startMcp(initialProject?: string): Promise<void> {
     fn: (args: z.infer<z.ZodObject<S>>, progress: (p: number, msg?: string) => void) => Promise<{ content: Content[] }>,
     annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = {},
   ) => {
+    if (embedded && EMBEDDED_SKIP.has(name)) return;
     server.registerTool(name, { description, inputSchema, annotations }, (async (args: any, extra: any) => {
       const token = extra?._meta?.progressToken;
       const progress = (p: number, message?: string) => {
@@ -559,8 +575,8 @@ Tell me what you cut and why.`,
     }
   }
 
-  await server.connect(new StdioServerTransport());
   void beat();
+  return { server };
 }
 
 function openBrowser(url: string) {

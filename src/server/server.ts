@@ -32,6 +32,7 @@ import { diffProjects } from "../core/shared/diff.js";
 import { findRetakes, useTakeOps } from "../core/shared/retakes.js";
 import { BUILTIN_LOOKS, parseCube } from "../core/shared/looks.js";
 import { ModuleError, moduleDoctor, moduleManifest, routeModule } from "../modules/index.js";
+import { ChatAgent, type ChatContext } from "../agent/chat.js";
 
 export interface ServerOptions {
   port?: number;
@@ -107,6 +108,8 @@ export async function startServer(store: ProjectStore, opts: ServerOptions = {})
     }
   }, 2000);
   jobs.on("job", onJob);
+
+  const chat = new ChatAgent(store, broadcast);
 
   let port = opts.port ?? 4321;
   const allowedHost = () => [`127.0.0.1:${port}`, `localhost:${port}`];
@@ -410,6 +413,25 @@ export async function startServer(store: ProjectStore, opts: ServerOptions = {})
       if (!file.startsWith(store.exportDir + sep)) return send(res, 403, { error: "forbidden" });
       return serveFile(req, res, file, url.searchParams.has("download"));
     }
+
+    // --- Chat (in-app Claude) -----------------------------------------------------------
+    if (path === "/api/chat" && method === "GET") return send(res, 200, await chat.history());
+    if (path === "/api/chat" && method === "POST") {
+      const { text, context } = await json<{ text: string; context?: ChatContext }>(req);
+      if (!text?.trim()) throw new BadRequest("message is empty");
+      if (chat.busy) throw new BadRequest("Claude is still working on the last message");
+      void chat.send(text, context).catch((e) => console.error(e));
+      return send(res, 202, { ok: true });
+    }
+    if (path === "/api/chat/stop" && method === "POST") {
+      chat.stop();
+      return send(res, 200, { ok: true });
+    }
+    if (path === "/api/chat/reset" && method === "POST") {
+      await chat.reset();
+      return send(res, 200, { ok: true });
+    }
+    if ((m = path.match(/^\/api\/chat\/img\/([\w-]+\.(?:jpg|png))$/)) && method === "GET") return serveFile(req, res, join(store.dataDir, "chat", m[1]));
 
     // --- Modules (Reference, Captions, …) ----------------------------------------------
     if (path === "/api/modules" && method === "GET") return send(res, 200, { modules: moduleManifest(), doctor: await moduleDoctor() });

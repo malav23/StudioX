@@ -3,6 +3,7 @@ import { Icon } from "./Icon";
 
 /** Which job kinds belong to which workspace (lights that workspace's tally). */
 const KINDS: Record<Workspace, Job["kind"][]> = {
+  chat: [],
   edit: ["analyze", "export", "preview", "voice"],
   reference: ["reference", "check"],
   captions: ["captions"],
@@ -10,6 +11,7 @@ const KINDS: Record<Workspace, Job["kind"][]> = {
 };
 
 const ITEMS: { id: Workspace; label: string; icon: string; soon?: boolean }[] = [
+  { id: "chat", label: "Chat", icon: "message" },
   { id: "edit", label: "Edit", icon: "edit" },
   { id: "reference", label: "Reference", icon: "target" },
   { id: "captions", label: "Captions", icon: "captions" },
@@ -29,6 +31,7 @@ export function setWorkspace(w: Workspace) {
 export function Rail() {
   const ws = useStore((s) => s.workspace);
   const running = useStore((s) => Object.values(s.jobs).filter((j) => j.status === "running").map((j) => j.kind));
+  const chatBusy = useStore((s) => s.chat.busy);
 
   return (
     <nav className="rail" aria-label="Workspaces">
@@ -36,7 +39,7 @@ export function Rail() {
         <span className="rail-mark">S</span>
       </div>
       {ITEMS.map((it) => {
-        const live = KINDS[it.id].some((k) => running.includes(k));
+        const live = it.id === "chat" ? chatBusy : KINDS[it.id].some((k) => running.includes(k));
         return (
           <button
             key={it.id}

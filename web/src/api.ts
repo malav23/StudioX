@@ -1,6 +1,6 @@
 import type { Op } from "../../src/core/shared/ops";
 import type { AgentPresence, Feedback, FeedbackDraft, FeedbackStatus, HistoryEntry, Project } from "../../src/core/shared/types";
-import { store, toast, type Job, type State, type Styles } from "./store";
+import { store, toast, type ChatMessage, type Job, type State, type Styles } from "./store";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -240,6 +240,8 @@ export async function connect() {
         void loadStyles();
       } else if (msg.type === "review") {
         void loadReview();
+      } else if (msg.type === "chat") {
+        onChat(msg);
       } else if (msg.type === "module") {
         store.set((s) => ({ moduleTick: s.moduleTick + 1 }));
       } else if (msg.type === "brand") {
@@ -257,3 +259,52 @@ export const mod = {
   post: <T,>(id: string, path: string, body?: unknown) => request<T>("POST", `/api/m/${id}${path}`, body ?? {}),
   del: <T,>(id: string, path: string) => request<T>("DELETE", `/api/m/${id}${path}`),
 };
+
+/** Chat with the in-app Claude agent. */
+export const chat = {
+  async load() {
+    const h = await request<{ log: ChatMessage[]; busy: boolean; available: boolean; model: string }>("GET", "/api/chat");
+    store.set({ chat: { ...h, loaded: true } });
+  },
+  send: (text: string, context: Record<string, unknown>) => request("POST", "/api/chat", { text, context }),
+  stop: () => request("POST", "/api/chat/stop"),
+  reset: () => request("POST", "/api/chat/reset"),
+};
+
+function onChat(msg: any) {
+  store.set((s) => {
+    const c = s.chat;
+    let log = c.log;
+    const upd = (id: string, f: (m: ChatMessage) => ChatMessage) => (log = log.map((m) => (m.id === id ? f(m) : m)));
+    switch (msg.event) {
+      case "reset":
+        log = [];
+        break;
+      case "message":
+        if (!log.some((m) => m.id === msg.message.id)) log = [...log, msg.message];
+        break;
+      case "replace":
+      case "done":
+        upd(msg.id ?? msg.message.id, () => msg.message);
+        break;
+      case "part":
+        upd(msg.id, (m) => {
+          const parts = m.parts.slice();
+          parts[msg.index] = msg.part;
+          return { ...m, parts };
+        });
+        break;
+      case "delta":
+        upd(msg.id, (m) => {
+          const parts = m.parts.slice();
+          const p = parts[msg.index];
+          if (p && (p.type === "text" || p.type === "thinking")) parts[msg.index] = { ...p, text: p.text + msg.text };
+          return { ...m, parts };
+        });
+        break;
+      case "busy":
+        return { chat: { ...c, busy: msg.busy } };
+    }
+    return { chat: { ...c, log } };
+  });
+}
